@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, Lock, Mail, RefreshCw } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  ExternalLink,
+  Loader2,
+  Lock,
+  Mail,
+  RefreshCw,
+} from "lucide-react";
 import { BankView } from "./components/BankView";
 import { DashboardView } from "./components/DashboardView";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -31,6 +40,7 @@ import {
 import {
   clearCachedAccessToken,
   getCachedAccessToken,
+  GoogleAuthError,
   logoutGoogle,
   signInWithGoogle,
   subscribeGoogleAuth,
@@ -97,6 +107,11 @@ export default function App() {
     error: null,
   }));
   const [inviteBannerDismissed, setInviteBannerDismissed] = useState(false);
+  const [unauthorizedDomainInfo, setUnauthorizedDomainInfo] = useState<{
+    hostname: string;
+    projectId: string;
+  } | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
 
   // Generate Soal workspace state
   const [generateForm, setGenerateForm] = useState<GenerateFormValues>({
@@ -502,6 +517,7 @@ export default function App() {
     setCreateFormError(null);
     setTokenExpiredError(false);
     setDriveFolderError(null);
+    setUnauthorizedDomainInfo(null);
     const initialBreadcrumbs: DriveBreadcrumb[] = [
       { id: DEFAULT_DRIVE_FOLDER_ID, name: DEFAULT_DRIVE_FOLDER_NAME },
     ];
@@ -576,6 +592,17 @@ export default function App() {
         })
         .finally(() => setIsLoadingFolders(false));
     } catch (err) {
+      if (
+        err instanceof GoogleAuthError &&
+        err.code === "auth/unauthorized-domain" &&
+        err.hostname &&
+        err.projectId
+      ) {
+        setUnauthorizedDomainInfo({
+          hostname: err.hostname,
+          projectId: err.projectId,
+        });
+      }
       const msg =
         err instanceof Error
           ? err.message
@@ -1068,6 +1095,75 @@ export default function App() {
         />
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 lg:p-8">
+          {unauthorizedDomainInfo && (
+            <div className="mb-6 rounded-xl border border-red-200 bg-red-50/80 p-4 sm:p-5 text-sm text-red-950">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-display text-sm font-bold text-red-900 sm:text-base">
+                      Domain Belum Diizinkan di Firebase Authentication
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setUnauthorizedDomainInfo(null)}
+                      className="rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-800 hover:bg-red-100"
+                    >
+                      Tutup
+                    </button>
+                  </div>
+                  <p className="text-xs leading-relaxed text-red-900 sm:text-sm">
+                    Login Google diblokir karena domain aplikasi di bawah ini
+                    belum terdaftar pada <strong>Authorized domains</strong> di
+                    Firebase Console:
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <code className="rounded-md border border-red-200 bg-white px-3 py-1.5 font-mono text-xs font-semibold text-red-900">
+                      {unauthorizedDomainInfo.hostname}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard
+                          .writeText(unauthorizedDomainInfo.hostname)
+                          .then(() => {
+                            setCopiedDomain(true);
+                            notify("success", "Domain Disalin");
+                            setTimeout(() => setCopiedDomain(false), 2000);
+                          });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-900 hover:bg-red-100"
+                    >
+                      {copiedDomain ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>{copiedDomain ? "Tersalin" : "Salin Domain"}</span>
+                    </button>
+                    <a
+                      href={`https://console.firebase.google.com/project/${encodeURIComponent(
+                        unauthorizedDomainInfo.projectId
+                      )}/authentication/settings`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                    >
+                      <span>Buka Pengaturan Firebase Auth</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  </div>
+                  <p className="text-xs text-red-800">
+                    Langkah cepat: buka link di atas → pilih tab{" "}
+                    <strong>Authorized domains</strong> → klik{" "}
+                    <strong>Add domain</strong> → tempel domain di atas →
+                    Simpan, lalu klik Login dengan Google lagi.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {shareAccess.matchedUrlCode &&
             !googleUser &&
             !inviteBannerDismissed &&

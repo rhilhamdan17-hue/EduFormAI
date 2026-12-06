@@ -85,6 +85,27 @@ export function subscribeGoogleAuth(
   });
 }
 
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+
+export class GoogleAuthError extends Error {
+  code: string;
+  hostname?: string;
+  projectId?: string;
+
+  constructor(
+    message: string,
+    code = "auth/unknown",
+    hostname?: string,
+    projectId?: string
+  ) {
+    super(message);
+    this.name = "GoogleAuthError";
+    this.code = code;
+    this.hostname = hostname;
+    this.projectId = projectId;
+  }
+}
+
 export async function signInWithGoogle(
   forceConsent = false,
   compatibleDriveOnly = false
@@ -96,8 +117,9 @@ export async function signInWithGoogle(
     const credential = GoogleAuthProvider.credentialFromResult(result);
     const accessToken = credential?.accessToken;
     if (!accessToken) {
-      throw new Error(
-        "Token akses Google Forms & Drive tidak diterima dari proses login. Silakan coba login ulang dan setujui semua izin."
+      throw new GoogleAuthError(
+        "Token akses Google Forms & Drive tidak diterima dari proses login. Silakan coba login ulang dan setujui semua izin.",
+        "auth/missing-access-token"
       );
     }
     cachedAccessToken = accessToken;
@@ -105,6 +127,41 @@ export async function signInWithGoogle(
       profile: mapUserProfile(result.user),
       accessToken,
     };
+  } catch (err) {
+    if (err instanceof GoogleAuthError) {
+      throw err;
+    }
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? String((err as { code?: unknown }).code || "")
+        : "";
+    const hostname =
+      typeof window !== "undefined" ? window.location.hostname : "";
+
+    if (code === "auth/unauthorized-domain") {
+      throw new GoogleAuthError(
+        `Domain "${hostname}" belum didaftarkan di Firebase Authentication (Authorized domains). Tambahkan domain tersebut di Firebase Console lalu coba login lagi.`,
+        "auth/unauthorized-domain",
+        hostname,
+        FIREBASE_PROJECT_ID
+      );
+    }
+    if (code === "auth/popup-blocked") {
+      throw new GoogleAuthError(
+        "Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini lalu coba lagi.",
+        code
+      );
+    }
+    if (
+      code === "auth/popup-closed-by-user" ||
+      code === "auth/cancelled-popup-request"
+    ) {
+      throw new GoogleAuthError(
+        "Proses login dibatalkan sebelum selesai. Silakan klik Login dengan Google lagi.",
+        code
+      );
+    }
+    throw err;
   } finally {
     isSigningIn = false;
   }
