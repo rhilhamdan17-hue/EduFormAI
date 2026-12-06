@@ -8,6 +8,7 @@ import {
   History,
   LayoutDashboard,
   Settings,
+  Share2,
   Wand2,
   X,
 } from "lucide-react";
@@ -35,6 +36,7 @@ const NAV_ITEMS: Array<{
   { id: "preview", label: "Preview & Editor", icon: FileText },
   { id: "google-form", label: "Buat Google Form", icon: FileSpreadsheet },
   { id: "history", label: "Riwayat Form", icon: History },
+  { id: "share", label: "Berbagi Aplikasi", icon: Share2 },
   { id: "settings", label: "Pengaturan", icon: Settings },
 ];
 

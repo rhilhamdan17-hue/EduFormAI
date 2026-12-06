@@ -7,6 +7,7 @@ import {
   signOut,
   type User,
 } from "firebase/auth";
+import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
 import type { GoogleUserProfile } from "../types/question";
 
@@ -22,7 +23,23 @@ export const COMPATIBLE_DRIVE_SCOPES = [
 ];
 
 const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
+export const auth = getAuth(app);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, "test", "connection"));
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.includes("the client is offline")
+    ) {
+      console.error("Please check your Firebase configuration.");
+    }
+  }
+}
+
+void testConnection();
 
 function createGoogleProvider(
   forceConsent = false,
@@ -34,7 +51,7 @@ function createGoogleProvider(
     provider.addScope(scope);
   }
   provider.setCustomParameters({
-    prompt: "select_account consent",
+    prompt: forceConsent ? "select_account consent" : "select_account consent",
     include_granted_scopes: "true",
   });
   return provider;
@@ -49,6 +66,7 @@ function mapUserProfile(user: User): GoogleUserProfile {
     uid: user.uid,
     displayName: user.displayName || user.email || "Pengguna Google",
     email: user.email || "",
+    emailVerified: Boolean(user.emailVerified),
     photoURL: user.photoURL || null,
   };
 }

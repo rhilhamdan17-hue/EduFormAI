@@ -1,0 +1,160 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Reusable Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() >= 5;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email.lower() == 'radenmuksit79@guru.smk.belajar.id' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Entity Validators
+    function isValidAdminUser(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 254 &&
+        data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$') &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidShareSettings(data) {
+      return data.keys().hasAll(['customBaseUrl', 'defaultSlug', 'welcomeMessage', 'requireInvite', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['customBaseUrl', 'defaultSlug', 'welcomeMessage', 'requireInvite', 'updatedByUid', 'updatedAt']) &&
+        data.customBaseUrl is string && data.customBaseUrl.size() <= 300 &&
+        (data.customBaseUrl == '' || data.customBaseUrl.matches('^https?://.+')) &&
+        data.defaultSlug is string && data.defaultSlug.size() >= 2 && data.defaultSlug.size() <= 64 &&
+        data.defaultSlug.matches('^[a-z0-9-]+$') &&
+        data.welcomeMessage is string && data.welcomeMessage.size() <= 500 &&
+        data.requireInvite is bool &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128 &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidSharedInvite(data, inviteId) {
+      return data.keys().hasAll([
+          'id',
+          'recipientEmail',
+          'recipientName',
+          'schoolOrNote',
+          'customCode',
+          'customLink',
+          'status',
+          'invitedByUid',
+          'invitedByEmail',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'recipientEmail',
+          'recipientName',
+          'schoolOrNote',
+          'customCode',
+          'customLink',
+          'status',
+          'invitedByUid',
+          'invitedByEmail',
+          'createdAt',
+          'updatedAt',
+          'acceptedAt'
+        ]) &&
+        data.id is string && data.id == inviteId && isValidId(data.id) &&
+        data.recipientEmail is string &&
+        data.recipientEmail.size() >= 5 && data.recipientEmail.size() <= 254 &&
+        data.recipientEmail == data.recipientEmail.lower() &&
+        data.recipientEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$') &&
+        data.recipientName is string && data.recipientName.size() <= 120 &&
+        data.schoolOrNote is string && data.schoolOrNote.size() <= 160 &&
+        data.customCode is string && data.customCode.size() >= 2 && data.customCode.size() <= 64 &&
+        data.customCode.matches('^[a-z0-9-]+$') &&
+        data.customLink is string && data.customLink.size() >= 8 && data.customLink.size() <= 400 &&
+        data.customLink.matches('^https?://.+') &&
+        data.status in ['active', 'revoked'] &&
+        data.invitedByUid is string && data.invitedByUid.size() >= 1 && data.invitedByUid.size() <= 128 &&
+        data.invitedByEmail is string && data.invitedByEmail.size() >= 5 && data.invitedByEmail.size() <= 254 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp && data.updatedAt == request.time &&
+        (!('acceptedAt' in data) || data.acceptedAt is timestamp);
+    }
+
+    // Collection: /admins/{userId}
+    match /admins/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(userId) && isValidAdminUser(incoming(), userId) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Collection: /shareSettings/{settingId}
+    match /shareSettings/{settingId} {
+      allow get: if isVerifiedUser() && isValidId(settingId) && settingId == 'default';
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(settingId) && settingId == 'default' && isValidShareSettings(incoming());
+      allow update: if isAdmin() && isValidId(settingId) && settingId == 'default' &&
+        isValidShareSettings(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['customBaseUrl', 'defaultSlug', 'welcomeMessage', 'requireInvite', 'updatedByUid', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Collection: /sharedInvites/{inviteId}
+    match /sharedInvites/{inviteId} {
+      allow get: if isVerifiedUser() && isValidId(inviteId) && (
+        isAdmin() || resource.data.recipientEmail == request.auth.token.email.lower()
+      );
+      allow list: if isVerifiedUser() && (
+        isAdmin() || resource.data.recipientEmail == request.auth.token.email.lower()
+      );
+      allow create: if isAdmin() && isValidId(inviteId) &&
+        isValidSharedInvite(incoming(), inviteId) &&
+        incoming().invitedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        !('acceptedAt' in incoming());
+      allow update: if isVerifiedUser() && isValidId(inviteId) &&
+        isValidSharedInvite(incoming(), inviteId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().invitedByUid == existing().invitedByUid &&
+        incoming().invitedByEmail == existing().invitedByEmail && (
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['recipientEmail', 'recipientName', 'schoolOrNote', 'customCode', 'customLink', 'status', 'updatedAt'])) ||
+          (existing().recipientEmail == request.auth.token.email.lower() &&
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['acceptedAt', 'updatedAt']) &&
+            incoming().acceptedAt == request.time)
+        );
+      allow delete: if isAdmin() && isValidId(inviteId);
+    }
+  }
+}

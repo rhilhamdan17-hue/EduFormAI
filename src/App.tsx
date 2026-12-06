@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Lock, Mail, RefreshCw } from "lucide-react";
 import { BankView } from "./components/BankView";
 import { DashboardView } from "./components/DashboardView";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FormHistoryView } from "./components/FormHistoryView";
 import { GenerateView } from "./components/GenerateView";
 import { GoogleFormView } from "./components/GoogleFormView";
+import { GoogleSignInButton } from "./components/GoogleSignInButton";
 import { ImportView } from "./components/ImportView";
 import { PreviewEditorView } from "./components/PreviewEditorView";
 import { SettingsView } from "./components/SettingsView";
+import { ShareView } from "./components/ShareView";
 import { Sidebar } from "./components/Sidebar";
 import { ToastContainer, type ToastMessage } from "./components/Toast";
 import { TopBar } from "./components/TopBar";
@@ -41,6 +44,12 @@ import {
   saveAppState,
   type PersistedAppState,
 } from "./lib/storage";
+import {
+  ADMIN_EMAIL,
+  DEFAULT_SHARE_SETTINGS,
+  readUrlInviteCode,
+  verifyUserInviteAccess,
+} from "./lib/shareService";
 import type {
   ActivityLog,
   AppSettings,
@@ -54,6 +63,7 @@ import type {
   GoogleUserProfile,
   NavPage,
   QuestionItem,
+  UserShareAccessState,
 } from "./types/question";
 
 function createLogId(): string {
@@ -74,6 +84,19 @@ export default function App() {
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
   const [hasAccessToken, setHasAccessToken] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
+
+  // Share & Invite access verification state
+  const [shareAccess, setShareAccess] = useState<UserShareAccessState>(() => ({
+    checking: false,
+    isAdmin: false,
+    hasAccess: true,
+    requireInvite: false,
+    invite: null,
+    settings: DEFAULT_SHARE_SETTINGS,
+    matchedUrlCode: readUrlInviteCode(),
+    error: null,
+  }));
+  const [inviteBannerDismissed, setInviteBannerDismissed] = useState(false);
 
   // Generate Soal workspace state
   const [generateForm, setGenerateForm] = useState<GenerateFormValues>({
@@ -180,6 +203,49 @@ export default function App() {
     );
     return unsubscribe;
   }, []);
+
+  const refreshShareAccess = useCallback(async () => {
+    const urlCode = readUrlInviteCode();
+    if (!googleUser) {
+      setShareAccess({
+        checking: false,
+        isAdmin: false,
+        hasAccess: true,
+        requireInvite: false,
+        invite: null,
+        settings: DEFAULT_SHARE_SETTINGS,
+        matchedUrlCode: urlCode,
+        error: null,
+      });
+      return;
+    }
+
+    setShareAccess((prev) => ({
+      ...prev,
+      checking: true,
+      error: null,
+      matchedUrlCode: urlCode,
+    }));
+
+    try {
+      const next = await verifyUserInviteAccess(urlCode);
+      setShareAccess(next);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Gagal memeriksa status undangan guru.";
+      setShareAccess((prev) => ({
+        ...prev,
+        checking: false,
+        error: msg,
+      }));
+    }
+  }, [googleUser]);
+
+  useEffect(() => {
+    void refreshShareAccess();
+  }, [refreshShareAccess]);
 
   // Hydrate persisted state from IndexedDB / localStorage on mount
   useEffect(() => {
@@ -1002,7 +1068,91 @@ export default function App() {
         />
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 lg:p-8">
-          {activePage === "dashboard" && (
+          {shareAccess.matchedUrlCode &&
+            !googleUser &&
+            !inviteBannerDismissed &&
+            activePage !== "share" && (
+              <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3.5 text-sm text-blue-950">
+                <div className="flex min-w-0 items-center gap-3">
+                  <Mail className="h-5 w-5 shrink-0 text-blue-600" />
+                  <p className="text-xs sm:text-sm">
+                    Anda membuka tautan undangan khusus (
+                    <span className="font-mono font-semibold">
+                      {shareAccess.matchedUrlCode}
+                    </span>
+                    ). Login dengan email Google yang didaftarkan Admin untuk
+                    memverifikasi akses Anda.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleLoginGoogle(false)}
+                    disabled={isSigningIn}
+                    className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                  >
+                    {isSigningIn ? "Menghubungkan..." : "Login dengan Google"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInviteBannerDismissed(true)}
+                    className="rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-xs font-medium text-blue-900 hover:bg-blue-100"
+                  >
+                    Tutup
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {googleUser &&
+          shareAccess.requireInvite &&
+          !shareAccess.hasAccess &&
+          !shareAccess.checking ? (
+            <div className="mx-auto max-w-xl rounded-xl border border-amber-200 bg-white p-6 sm:p-8">
+              <div className="flex items-start gap-3.5">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
+                  <Lock className="h-6 w-6" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h2 className="font-display text-lg font-bold text-slate-900">
+                    Akses Khusus Email Guru Terdaftar
+                  </h2>
+                  <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                    Admin saat ini membatasi akses aplikasi hanya untuk email
+                    guru yang sudah diundang. Email{" "}
+                    <span className="font-semibold text-slate-900">
+                      {googleUser.email}
+                    </span>{" "}
+                    belum terdaftar atau aksesnya sedang dinonaktifkan.
+                  </p>
+                  <p className="mt-2 text-xs text-slate-500">
+                    Silakan hubungi Admin ({ADMIN_EMAIL}) untuk mendaftarkan
+                    email Anda, atau masuk dengan akun Google lain.
+                  </p>
+                  <div className="mt-5 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void refreshShareAccess()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Periksa Ulang Akses</span>
+                    </button>
+                    <GoogleSignInButton
+                      user={googleUser}
+                      hasAccessToken={hasAccessToken}
+                      isSigningIn={isSigningIn}
+                      compact
+                      onLogin={(force) => void handleLoginGoogle(force)}
+                      onLogout={() => void handleLogoutGoogle()}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {activePage === "dashboard" && (
             <DashboardView
               stats={appState.stats}
               bankQuestions={appState.bankQuestions}
@@ -1196,6 +1346,21 @@ export default function App() {
             />
           )}
 
+          {activePage === "share" && (
+            <ErrorBoundary fallbackTitle="Kendala pada Menu Berbagi Aplikasi">
+              <ShareView
+                googleUser={googleUser}
+                hasAccessToken={hasAccessToken}
+                isSigningIn={isSigningIn}
+                onLoginGoogle={(force) => void handleLoginGoogle(force)}
+                onLogoutGoogle={() => void handleLogoutGoogle()}
+                shareAccess={shareAccess}
+                onRefreshAccess={refreshShareAccess}
+                onNotify={notify}
+              />
+            </ErrorBoundary>
+          )}
+
           {activePage === "settings" && (
             <SettingsView
               settings={appState.settings}
@@ -1204,6 +1369,8 @@ export default function App() {
               onResetAllData={handleResetAllData}
               onNotify={notify}
             />
+          )}
+            </>
           )}
         </main>
       </div>

@@ -10,6 +10,7 @@ export type NavPage =
   | "preview"
   | "google-form"
   | "history"
+  | "share"
   | "settings";
 
 export type QuestionType =
@@ -155,7 +156,45 @@ export interface GoogleUserProfile {
   uid: string;
   displayName: string;
   email: string;
+  emailVerified?: boolean;
   photoURL: string | null;
+}
+
+export type InviteStatus = "active" | "revoked";
+
+export interface ShareSettingsConfig {
+  customBaseUrl: string;
+  defaultSlug: string;
+  welcomeMessage: string;
+  requireInvite: boolean;
+  updatedByUid?: string;
+  updatedAt?: string | null;
+}
+
+export interface SharedInviteItem {
+  id: string;
+  recipientEmail: string;
+  recipientName: string;
+  schoolOrNote: string;
+  customCode: string;
+  customLink: string;
+  status: InviteStatus;
+  invitedByUid: string;
+  invitedByEmail: string;
+  createdAt: string | null;
+  updatedAt: string | null;
+  acceptedAt?: string | null;
+}
+
+export interface UserShareAccessState {
+  checking: boolean;
+  isAdmin: boolean;
+  hasAccess: boolean;
+  requireInvite: boolean;
+  invite: SharedInviteItem | null;
+  settings: ShareSettingsConfig;
+  matchedUrlCode: string;
+  error: string | null;
 }
 
 export interface ActivityLog {

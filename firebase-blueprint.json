@@ -1,0 +1,173 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Registered administrator account authorized to manage application sharing and teacher invites.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt"]
+    },
+    "ShareSettings": {
+      "title": "ShareSettings",
+      "description": "Admin-customizable sharing link base URL, default invite code slug, welcome message, and access mode.",
+      "type": "object",
+      "properties": {
+        "customBaseUrl": {
+          "type": "string",
+          "maxLength": 300,
+          "pattern": "^$|^https?://.+"
+        },
+        "defaultSlug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "welcomeMessage": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "requireInvite": {
+          "type": "boolean"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "customBaseUrl",
+        "defaultSlug",
+        "welcomeMessage",
+        "requireInvite",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "SharedInvite": {
+      "title": "SharedInvite",
+      "description": "Email invitation and custom share link created by an admin for a fellow teacher.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 254,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "recipientName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "schoolOrNote": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "customCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "customLink": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 400,
+          "pattern": "^https?://.+"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"]
+        },
+        "invitedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "invitedByEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "acceptedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "recipientEmail",
+        "recipientName",
+        "schoolOrNote",
+        "customCode",
+        "customLink",
+        "status",
+        "invitedByUid",
+        "invitedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Administrator role registry documents keyed by Firebase Auth UID."
+    },
+    "/shareSettings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/ShareSettings"
+      },
+      "description": "Global application sharing configuration document (settingId = 'default')."
+    },
+    "/sharedInvites/{inviteId}": {
+      "schema": {
+        "$ref": "#/entities/SharedInvite"
+      },
+      "description": "Teacher email invitations with admin-customized links and access statuses."
+    }
+  }
+}

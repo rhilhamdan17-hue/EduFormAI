@@ -24,6 +24,7 @@ const PAGE_LABELS: Record<NavPage, { title: string; section: string }> = {
     section: "Google Forms",
   },
   history: { title: "Riwayat Google Form", section: "Google Forms" },
+  share: { title: "Berbagi Aplikasi", section: "Kolaborasi Guru" },
   settings: { title: "Pengaturan", section: "Preferensi" },
 };
 
