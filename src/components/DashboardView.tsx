@@ -100,19 +100,6 @@ export function DashboardView({
               <FileUp className="h-4 w-4 shrink-0 text-blue-600" />
               <span>Import Soal</span>
             </button>
-            <button
-              type="button"
-              onClick={() => onNavigate("google-form")}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#0B192C] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
-            >
-              <FileSpreadsheet className="h-4 w-4 shrink-0 text-blue-400" />
-              <span>
-                Buat Google Form
-                {workingQuestions.length > 0
-                  ? ` (${workingQuestions.length})`
-                  : ""}
-              </span>
-            </button>
           </div>
         </div>
 

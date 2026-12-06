@@ -9,6 +9,7 @@ export type NavPage =
   | "bank"
   | "preview"
   | "google-form"
+  | "google-form-personal"
   | "history"
   | "share"
   | "settings";
@@ -161,6 +162,7 @@ export interface GoogleUserProfile {
 }
 
 export type InviteStatus = "active" | "revoked";
+export type ShareDriveMode = "terpilih" | "sendiri";
 
 export interface ShareSettingsConfig {
   customBaseUrl: string;

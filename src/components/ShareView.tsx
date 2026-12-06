@@ -4,7 +4,9 @@ import {
   Copy,
   Edit3,
   ExternalLink,
+  FolderOpen,
   Globe,
+  HardDrive,
   Info,
   Link2,
   Loader2,
@@ -28,6 +30,7 @@ import {
   createSharedInvite,
   DEFAULT_SHARE_SETTINGS,
   deleteSharedInvite,
+  extractDriveModeFromLink,
   getDefaultAppBaseUrl,
   isValidEmailAddress,
   listSharedInvites,
@@ -39,6 +42,7 @@ import {
 } from "../lib/shareService";
 import type {
   GoogleUserProfile,
+  ShareDriveMode,
   SharedInviteItem,
   ShareSettingsConfig,
   UserShareAccessState,
@@ -134,6 +138,8 @@ export function ShareView({
   const [recipientNameInput, setRecipientNameInput] = useState("");
   const [schoolOrNoteInput, setSchoolOrNoteInput] = useState("");
   const [customCodeInput, setCustomCodeInput] = useState("");
+  const [inviteDriveMode, setInviteDriveMode] =
+    useState<ShareDriveMode>("terpilih");
   const [isSubmittingInvite, setIsSubmittingInvite] = useState(false);
 
   // Edit invite state
@@ -142,6 +148,8 @@ export function ShareView({
   const [editName, setEditName] = useState("");
   const [editNote, setEditNote] = useState("");
   const [editCode, setEditCode] = useState("");
+  const [editDriveMode, setEditDriveMode] =
+    useState<ShareDriveMode>("terpilih");
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   // Copy feedback & confirmations
@@ -190,10 +198,19 @@ export function ShareView({
     }
   }, [settingsForm.customBaseUrl]);
 
-  const mainCustomLinkPreview = useMemo(() => {
+  const mainSelectedLinkPreview = useMemo(() => {
     return buildCustomShareLink(
       effectiveBaseUrlPreview,
-      settingsForm.defaultSlug || DEFAULT_SHARE_SETTINGS.defaultSlug
+      settingsForm.defaultSlug || DEFAULT_SHARE_SETTINGS.defaultSlug,
+      "terpilih"
+    );
+  }, [effectiveBaseUrlPreview, settingsForm.defaultSlug]);
+
+  const mainPersonalLinkPreview = useMemo(() => {
+    return buildCustomShareLink(
+      effectiveBaseUrlPreview,
+      settingsForm.defaultSlug || DEFAULT_SHARE_SETTINGS.defaultSlug,
+      "sendiri"
     );
   }, [effectiveBaseUrlPreview, settingsForm.defaultSlug]);
 
@@ -204,10 +221,15 @@ export function ShareView({
       : firstEmail
         ? buildInviteCodeFromEmail(firstEmail, settingsForm.defaultSlug)
         : settingsForm.defaultSlug || DEFAULT_SHARE_SETTINGS.defaultSlug;
-    return buildCustomShareLink(effectiveBaseUrlPreview, suggestedSlug);
+    return buildCustomShareLink(
+      effectiveBaseUrlPreview,
+      suggestedSlug,
+      inviteDriveMode
+    );
   }, [
     customCodeInput,
     effectiveBaseUrlPreview,
+    inviteDriveMode,
     recipientEmailInput,
     settingsForm.defaultSlug,
   ]);
@@ -322,6 +344,7 @@ export function ShareView({
           schoolOrNote: schoolOrNoteInput,
           customCode: slug,
           customBaseUrl: effectiveBaseUrlPreview,
+          driveMode: inviteDriveMode,
         });
         createdItems.push(created);
       }
@@ -361,6 +384,7 @@ export function ShareView({
     setEditName(invite.recipientName);
     setEditNote(invite.schoolOrNote);
     setEditCode(invite.customCode);
+    setEditDriveMode(extractDriveModeFromLink(invite.customLink));
   };
 
   const handleSaveEdit = async (invite: SharedInviteItem) => {
@@ -376,6 +400,7 @@ export function ShareView({
         schoolOrNote: editNote,
         customCode: editCode || settingsForm.defaultSlug,
         customBaseUrl: effectiveBaseUrlPreview,
+        driveMode: editDriveMode,
         status: invite.status,
       });
       setInvites((prev) =>
@@ -403,6 +428,7 @@ export function ShareView({
 
   const handleToggleStatus = async (invite: SharedInviteItem) => {
     const nextStatus = invite.status === "active" ? "revoked" : "active";
+    const existingMode = extractDriveModeFromLink(invite.customLink);
     try {
       const updated = await updateSharedInvite(invite.id, {
         recipientEmail: invite.recipientEmail,
@@ -410,6 +436,7 @@ export function ShareView({
         schoolOrNote: invite.schoolOrNote,
         customCode: invite.customCode,
         customBaseUrl: effectiveBaseUrlPreview,
+        driveMode: existingMode,
         status: nextStatus,
       });
       setInvites((prev) =>
@@ -516,15 +543,21 @@ export function ShareView({
   if (!shareAccess.isAdmin) {
     const invite = shareAccess.invite;
     const isActiveInvite = Boolean(invite && invite.status === "active");
-    const displayLink = invite
-      ? buildCustomShareLink(
-          shareAccess.settings.customBaseUrl || getDefaultAppBaseUrl(),
-          invite.customCode
-        )
-      : buildCustomShareLink(
-          shareAccess.settings.customBaseUrl || getDefaultAppBaseUrl(),
-          shareAccess.settings.defaultSlug
-        );
+    const activeSlug = invite?.customCode || shareAccess.settings.defaultSlug;
+    const baseUrl = shareAccess.settings.customBaseUrl || getDefaultAppBaseUrl();
+    const inviteDriveMode = invite
+      ? extractDriveModeFromLink(invite.customLink)
+      : "terpilih";
+    const selectedDisplayLink = buildCustomShareLink(
+      baseUrl,
+      activeSlug,
+      "terpilih"
+    );
+    const personalDisplayLink = buildCustomShareLink(
+      baseUrl,
+      activeSlug,
+      "sendiri"
+    );
 
     return (
       <div className="mx-auto max-w-3xl space-y-6">
@@ -589,8 +622,16 @@ export function ShareView({
                       {invite.customCode}
                     </span>
                   </div>
+                  <div>
+                    <span className="text-emerald-700">Mode Link Default: </span>
+                    <span className="font-semibold">
+                      {inviteDriveMode === "sendiri"
+                        ? "Drive Sendiri (Link Manual)"
+                        : "Folder Terpilih (Admin)"}
+                    </span>
+                  </div>
                   {invite.schoolOrNote && (
-                    <div>
+                    <div className="sm:col-span-2">
                       <span className="text-emerald-700">Catatan: </span>
                       <span className="font-medium">{invite.schoolOrNote}</span>
                     </div>
@@ -622,32 +663,67 @@ export function ShareView({
               </div>
             )}
 
-            <div className="rounded-lg border border-slate-200 bg-white p-4">
+            <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Link Aplikasi Saat Ini
+                Link Aplikasi Anda
               </p>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <code className="min-w-0 flex-1 truncate rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800">
-                  {displayLink}
-                </code>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleCopyText(
-                      displayLink,
-                      "teacher-link",
-                      "Link Aplikasi Disalin"
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-                >
-                  {copiedId === "teacher-link" ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  <span>Salin Link</span>
-                </button>
+
+              <div>
+                <p className="mb-1 text-xs font-medium text-slate-700">
+                  1. Link Folder Terpilih (Shared Admin)
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="min-w-0 flex-1 truncate rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800">
+                    {selectedDisplayLink}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyText(
+                        selectedDisplayLink,
+                        "teacher-link-terpilih",
+                        "Link Folder Terpilih Disalin"
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  >
+                    {copiedId === "teacher-link-terpilih" ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>Salin</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <p className="mb-1 text-xs font-medium text-slate-700">
+                  2. Link Drive Sendiri / Input Link Manual
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="min-w-0 flex-1 truncate rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800">
+                    {personalDisplayLink}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyText(
+                        personalDisplayLink,
+                        "teacher-link-sendiri",
+                        "Link Drive Sendiri Disalin"
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  >
+                    {copiedId === "teacher-link-sendiri" ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>Salin</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -781,6 +857,67 @@ export function ShareView({
               </div>
 
               <div>
+                <span className="block text-sm font-medium text-slate-800">
+                  Mode Tujuan Drive pada Link Undangan
+                </span>
+                <div className="mt-1.5 grid gap-2.5 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setInviteDriveMode("terpilih")}
+                    className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors ${
+                      inviteDriveMode === "terpilih"
+                        ? "border-blue-600 bg-blue-50/70"
+                        : "border-slate-200 bg-white hover:bg-slate-50"
+                    }`}
+                  >
+                    <FolderOpen
+                      className={`mt-0.5 h-4 w-4 shrink-0 ${
+                        inviteDriveMode === "terpilih"
+                          ? "text-blue-600"
+                          : "text-slate-400"
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900">
+                        Folder Terpilih (Admin)
+                      </p>
+                      <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                        Langsung mengarah ke folder shared terpilih yang sudah
+                        disiapkan Admin.
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setInviteDriveMode("sendiri")}
+                    className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors ${
+                      inviteDriveMode === "sendiri"
+                        ? "border-blue-600 bg-blue-50/70"
+                        : "border-slate-200 bg-white hover:bg-slate-50"
+                    }`}
+                  >
+                    <HardDrive
+                      className={`mt-0.5 h-4 w-4 shrink-0 ${
+                        inviteDriveMode === "sendiri"
+                          ? "text-blue-600"
+                          : "text-slate-400"
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900">
+                        Drive Sendiri (Link Manual)
+                      </p>
+                      <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                        Guru menggunakan Drive pribadi atau menempel link folder
+                        Drive secara manual.
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <div>
                 <label
                   htmlFor="invite-code-input"
                   className="block text-sm font-medium text-slate-800"
@@ -903,32 +1040,63 @@ export function ShareView({
                 />
               </div>
 
-              <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3">
-                <p className="text-xs font-semibold text-blue-900">
-                  Link Utama Aplikasi:
-                </p>
-                <div className="mt-1.5 flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate text-xs text-blue-800">
-                    {mainCustomLinkPreview}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleCopyText(
-                        mainCustomLinkPreview,
-                        "main-link",
-                        "Link Utama Disalin"
-                      )
-                    }
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-300 bg-white px-2.5 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-50"
-                  >
-                    {copiedId === "main-link" ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-600" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    <span>Salin</span>
-                  </button>
+              <div className="space-y-2.5 rounded-lg border border-blue-200 bg-blue-50/60 p-3">
+                <div>
+                  <p className="text-xs font-semibold text-blue-950">
+                    1. Link Utama · Folder Terpilih (Shared Admin):
+                  </p>
+                  <div className="mt-1 flex items-center gap-2">
+                    <code className="min-w-0 flex-1 truncate rounded bg-white/80 px-2 py-1 text-xs text-blue-800">
+                      {mainSelectedLinkPreview}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyText(
+                          mainSelectedLinkPreview,
+                          "main-link-terpilih",
+                          "Link Folder Terpilih Disalin"
+                        )
+                      }
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-300 bg-white px-2.5 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-50"
+                    >
+                      {copiedId === "main-link-terpilih" ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>Salin</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="border-t border-blue-200/70 pt-2">
+                  <p className="text-xs font-semibold text-blue-950">
+                    2. Link Utama · Drive Sendiri / Link Manual:
+                  </p>
+                  <div className="mt-1 flex items-center gap-2">
+                    <code className="min-w-0 flex-1 truncate rounded bg-white/80 px-2 py-1 text-xs text-blue-800">
+                      {mainPersonalLinkPreview}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyText(
+                          mainPersonalLinkPreview,
+                          "main-link-sendiri",
+                          "Link Drive Sendiri Disalin"
+                        )
+                      }
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-300 bg-white px-2.5 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-50"
+                    >
+                      {copiedId === "main-link-sendiri" ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>Salin</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -1105,10 +1273,21 @@ export function ShareView({
           <div className="mt-4 space-y-3">
             {filteredInvites.map((invite) => {
               const isEditing = editingInviteId === invite.id;
-              const liveLink = buildCustomShareLink(
+              const inviteDriveMode = extractDriveModeFromLink(invite.customLink);
+              const selectedLink = buildCustomShareLink(
                 effectiveBaseUrlPreview,
-                invite.customCode
+                invite.customCode,
+                "terpilih"
               );
+              const personalLink = buildCustomShareLink(
+                effectiveBaseUrlPreview,
+                invite.customCode,
+                "sendiri"
+              );
+              const liveLink =
+                inviteDriveMode === "sendiri" ? personalLink : selectedLink;
+              const altLink =
+                inviteDriveMode === "sendiri" ? selectedLink : personalLink;
               const inviteMsg = buildInvitationMessage({
                 recipientName: invite.recipientName,
                 recipientEmail: invite.recipientEmail,
@@ -1128,7 +1307,7 @@ export function ShareView({
                 >
                   {isEditing ? (
                     <div className="space-y-3">
-                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                         <div>
                           <label className="block text-xs font-medium text-slate-700">
                             Email Guru
@@ -1173,6 +1352,27 @@ export function ShareView({
                             className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
                           />
                         </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700">
+                            Mode Drive Link
+                          </label>
+                          <select
+                            value={editDriveMode}
+                            onChange={(e) =>
+                              setEditDriveMode(
+                                e.target.value === "sendiri"
+                                  ? "sendiri"
+                                  : "terpilih"
+                              )
+                            }
+                            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                          >
+                            <option value="terpilih">Folder Terpilih</option>
+                            <option value="sendiri">
+                              Drive Sendiri (Manual)
+                            </option>
+                          </select>
+                        </div>
                       </div>
                       <div className="flex flex-wrap items-center justify-end gap-2">
                         <button
@@ -1210,6 +1410,11 @@ export function ShareView({
                             }`}
                           >
                             {invite.status === "active" ? "Aktif" : "Dicabut"}
+                          </span>
+                          <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                            {inviteDriveMode === "sendiri"
+                              ? "Drive Sendiri (Manual)"
+                              : "Folder Terpilih"}
                           </span>
                           {invite.acceptedAt && (
                             <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-800">
@@ -1257,6 +1462,36 @@ export function ShareView({
                             <Copy className="h-3.5 w-3.5" />
                           )}
                           <span>Salin Link</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyText(
+                              altLink,
+                              `alt-link-${invite.id}`,
+                              inviteDriveMode === "sendiri"
+                                ? "Link Folder Terpilih Disalin"
+                                : "Link Drive Sendiri Disalin"
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          title={
+                            inviteDriveMode === "sendiri"
+                              ? "Salin versi link Folder Terpilih"
+                              : "Salin versi link Drive Sendiri (Manual)"
+                          }
+                        >
+                          {copiedId === `alt-link-${invite.id}` ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {inviteDriveMode === "sendiri"
+                              ? "Versi Terpilih"
+                              : "Versi Drive Sendiri"}
+                          </span>
                         </button>
 
                         <button

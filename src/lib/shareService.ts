@@ -16,6 +16,7 @@ import {
 import { auth, db } from "./firebaseAuth";
 import type {
   InviteStatus,
+  ShareDriveMode,
   ShareSettingsConfig,
   SharedInviteItem,
   UserShareAccessState,
@@ -170,15 +171,43 @@ export function sanitizeCustomBaseUrl(raw: string): string {
   }
 }
 
+export function extractDriveModeFromLink(link: string): ShareDriveMode {
+  if (!link) return "terpilih";
+  try {
+    const parsed = new URL(link);
+    const raw = (
+      parsed.searchParams.get("drive") ||
+      parsed.searchParams.get("mode") ||
+      ""
+    )
+      .trim()
+      .toLowerCase();
+    if (raw === "sendiri" || raw === "drive-sendiri" || raw === "personal") {
+      return "sendiri";
+    }
+    return "terpilih";
+  } catch {
+    return /(?:\?|&)(?:drive|mode)=(?:sendiri|drive-sendiri|personal)(?:&|$)/i.test(
+      link
+    )
+      ? "sendiri"
+      : "terpilih";
+  }
+}
+
 export function buildCustomShareLink(
   customBaseUrl: string,
-  slug: string
+  slug: string,
+  driveMode: ShareDriveMode = "terpilih"
 ): string {
   const safeBase =
     sanitizeCustomBaseUrl(customBaseUrl) || getDefaultAppBaseUrl();
   const safeSlug = sanitizeInviteSlug(slug);
   const url = new URL(safeBase.endsWith("/") ? safeBase : `${safeBase}/`);
   url.searchParams.set("kode", safeSlug);
+  if (driveMode === "sendiri") {
+    url.searchParams.set("drive", "sendiri");
+  }
   const full = url.toString();
   if (full.length > 400) {
     return full.slice(0, 400);
@@ -206,6 +235,11 @@ export function readUrlInviteCode(): string {
   } catch {
     return "";
   }
+}
+
+export function readUrlDriveMode(): ShareDriveMode {
+  if (typeof window === "undefined") return "terpilih";
+  return extractDriveModeFromLink(window.location.href);
 }
 
 function timestampToIso(value: unknown): string | null {
@@ -365,6 +399,7 @@ export async function createSharedInvite(input: {
   schoolOrNote: string;
   customCode: string;
   customBaseUrl: string;
+  driveMode?: ShareDriveMode;
 }): Promise<SharedInviteItem> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified || !user.email) {
@@ -379,7 +414,11 @@ export async function createSharedInvite(input: {
   const recipientName = input.recipientName.trim().slice(0, 120);
   const schoolOrNote = input.schoolOrNote.trim().slice(0, 160);
   const customCode = sanitizeInviteSlug(input.customCode, "undangan-guru");
-  const customLink = buildCustomShareLink(input.customBaseUrl, customCode);
+  const customLink = buildCustomShareLink(
+    input.customBaseUrl,
+    customCode,
+    input.driveMode || "terpilih"
+  );
   const inviteId = createSafeInviteId();
   const path = `sharedInvites/${inviteId}`;
 
@@ -425,6 +464,7 @@ export async function updateSharedInvite(
     schoolOrNote: string;
     customCode: string;
     customBaseUrl: string;
+    driveMode?: ShareDriveMode;
     status: InviteStatus;
   }
 ): Promise<SharedInviteItem> {
@@ -441,7 +481,11 @@ export async function updateSharedInvite(
   const recipientName = input.recipientName.trim().slice(0, 120);
   const schoolOrNote = input.schoolOrNote.trim().slice(0, 160);
   const customCode = sanitizeInviteSlug(input.customCode, "undangan-guru");
-  const customLink = buildCustomShareLink(input.customBaseUrl, customCode);
+  const customLink = buildCustomShareLink(
+    input.customBaseUrl,
+    customCode,
+    input.driveMode || "terpilih"
+  );
   const status: InviteStatus = input.status === "revoked" ? "revoked" : "active";
   const path = `sharedInvites/${inviteId}`;
 

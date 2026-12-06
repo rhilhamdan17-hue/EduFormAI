@@ -57,6 +57,7 @@ import {
 import {
   ADMIN_EMAIL,
   DEFAULT_SHARE_SETTINGS,
+  readUrlDriveMode,
   readUrlInviteCode,
   verifyUserInviteAccess,
 } from "./lib/shareService";
@@ -65,6 +66,7 @@ import type {
   AppSettings,
   CreateGoogleFormResponse,
   DriveBreadcrumb,
+  DriveBrowseMode,
   DriveFolder,
   ExamDocumentMeta,
   GenerateFormValues,
@@ -73,8 +75,52 @@ import type {
   GoogleUserProfile,
   NavPage,
   QuestionItem,
+  ShareDriveMode,
   UserShareAccessState,
 } from "./types/question";
+
+interface DriveVariantState {
+  folders: DriveFolder[];
+  loaded: boolean;
+  breadcrumbs: DriveBreadcrumb[];
+  browseMode: DriveBrowseMode;
+  searchQuery: string;
+  targetFolderId: string;
+  targetFolderName: string;
+  error: {
+    message: string;
+    needsReauth: boolean;
+    code?: string;
+    source?: "list" | "create";
+  } | null;
+}
+
+function createInitialDriveStates(): Record<ShareDriveMode, DriveVariantState> {
+  return {
+    terpilih: {
+      folders: [],
+      loaded: false,
+      breadcrumbs: [
+        { id: DEFAULT_DRIVE_FOLDER_ID, name: DEFAULT_DRIVE_FOLDER_NAME },
+      ],
+      browseMode: "my-drive",
+      searchQuery: "",
+      targetFolderId: DEFAULT_DRIVE_FOLDER_ID,
+      targetFolderName: DEFAULT_DRIVE_FOLDER_NAME,
+      error: null,
+    },
+    sendiri: {
+      folders: [],
+      loaded: false,
+      breadcrumbs: [{ id: "root", name: "Drive Saya" }],
+      browseMode: "my-drive",
+      searchQuery: "",
+      targetFolderId: "root",
+      targetFolderName: "Drive Saya (My Drive)",
+      error: null,
+    },
+  };
+}
 
 function createLogId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -182,19 +228,17 @@ export default function App() {
   const [tokenExpiredError, setTokenExpiredError] = useState(false);
   const [createdFormResult, setCreatedFormResult] =
     useState<CreateGoogleFormResponse | null>(null);
-  const [driveFolders, setDriveFolders] = useState<DriveFolder[]>([]);
+  const [preferredDriveVariant, setPreferredDriveVariant] =
+    useState<ShareDriveMode>(() => readUrlDriveMode());
+  const [driveStates, setDriveStates] = useState<
+    Record<ShareDriveMode, DriveVariantState>
+  >(() => createInitialDriveStates());
   const [isLoadingFolders, setIsLoadingFolders] = useState(false);
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
-  const [driveFolderError, setDriveFolderError] = useState<{
-    message: string;
-    needsReauth: boolean;
-    code?: string;
-    source?: "list" | "create";
-  } | null>(null);
-  const [driveBreadcrumbs, setDriveBreadcrumbs] = useState<DriveBreadcrumb[]>([
-    { id: DEFAULT_DRIVE_FOLDER_ID, name: DEFAULT_DRIVE_FOLDER_NAME },
-  ]);
-  const [driveSearchQuery, setDriveSearchQuery] = useState("");
+
+  const activeDriveVariant: ShareDriveMode =
+    activePage === "google-form-personal" ? "sendiri" : "terpilih";
+  const activeDriveState = driveStates[activeDriveVariant];
 
   const notify = useCallback(
     (type: "success" | "error" | "info", title: string, message?: string) => {
@@ -333,44 +377,70 @@ export default function App() {
     []
   );
 
-  const handleBrowseDriveFolders = useCallback(
-    async (options: {
-      parentId?: string;
-      search?: string;
-      breadcrumbs?: DriveBreadcrumb[];
-    }) => {
-      const nextBreadcrumbs = options.breadcrumbs ?? driveBreadcrumbs;
-      const nextSearch =
-        options.search !== undefined ? options.search : driveSearchQuery;
-      const activeParentId =
-        options.parentId ??
-        nextBreadcrumbs[nextBreadcrumbs.length - 1]?.id ??
-        DEFAULT_DRIVE_FOLDER_ID;
-
-      setDriveBreadcrumbs(nextBreadcrumbs);
-      setDriveSearchQuery(nextSearch);
-
-      const accessToken = getCachedAccessToken();
-      if (!accessToken) {
-        setHasAccessToken(false);
-        setTokenExpiredError(true);
-        setDriveFolderError({
-          message:
-            "Sesi akses Google Drive belum aktif. Klik tombol di bawah untuk mengaktifkan izin Google Drive.",
-          needsReauth: true,
-        });
-        return;
-      }
+  const loadDriveRootForVariant = useCallback(
+    async (variant: ShareDriveMode, explicitToken?: string) => {
+      const accessToken = explicitToken || getCachedAccessToken();
+      if (!accessToken) return;
 
       setIsLoadingFolders(true);
-      setDriveFolderError(null);
+      setDriveStates((prev) => ({
+        ...prev,
+        [variant]: {
+          ...prev[variant],
+          error: null,
+        },
+      }));
+
       try {
-        const folders = await fetchDriveFoldersViaApi(accessToken, {
-          parentId: activeParentId,
-          mode: "my-drive",
-          search: nextSearch,
-        });
-        setDriveFolders(folders);
+        if (variant === "terpilih") {
+          const [folderInfo, folders] = await Promise.all([
+            fetchDriveFolderInfoViaApi(
+              accessToken,
+              DEFAULT_DRIVE_FOLDER_ID
+            ).catch(() => null),
+            fetchDriveFoldersViaApi(accessToken, {
+              parentId: DEFAULT_DRIVE_FOLDER_ID,
+              mode: "my-drive",
+            }),
+          ]);
+
+          setDriveStates((prev) => ({
+            ...prev,
+            terpilih: {
+              ...prev.terpilih,
+              folders,
+              loaded: true,
+              error: null,
+              breadcrumbs: folderInfo?.name
+                ? [{ id: folderInfo.id, name: folderInfo.name }]
+                : prev.terpilih.breadcrumbs,
+              targetFolderName:
+                prev.terpilih.targetFolderId === DEFAULT_DRIVE_FOLDER_ID &&
+                folderInfo?.name
+                  ? folderInfo.name
+                  : prev.terpilih.targetFolderName,
+            },
+          }));
+        } else {
+          const folders = await fetchDriveFoldersViaApi(accessToken, {
+            parentId: "root",
+            mode: "my-drive",
+          });
+          setDriveStates((prev) => ({
+            ...prev,
+            sendiri: {
+              ...prev.sendiri,
+              folders,
+              loaded: true,
+              error: null,
+              browseMode: "my-drive",
+              breadcrumbs: [{ id: "root", name: "Drive Saya" }],
+              targetFolderId: prev.sendiri.targetFolderId || "root",
+              targetFolderName:
+                prev.sendiri.targetFolderName || "Drive Saya (My Drive)",
+            },
+          }));
+        }
       } catch (err) {
         const isApiErr = err instanceof GoogleFormApiError;
         const isTokenExpired =
@@ -396,18 +466,163 @@ export default function App() {
           err instanceof Error
             ? err.message
             : "Gagal memuat daftar folder Google Drive.";
-        setDriveFolderError({
-          message: msg,
-          needsReauth,
-          code: isApiErr ? err.code : undefined,
-          source: "list",
+        setDriveStates((prev) => ({
+          ...prev,
+          [variant]: {
+            ...prev[variant],
+            loaded: true,
+            error: {
+              message: msg,
+              needsReauth,
+              code: isApiErr ? err.code : undefined,
+              source: "list",
+            },
+          },
+        }));
+      } finally {
+        setIsLoadingFolders(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (
+      (activePage === "google-form" || activePage === "google-form-personal") &&
+      googleUser &&
+      hasAccessToken &&
+      !driveStates[activeDriveVariant].loaded &&
+      !isLoadingFolders
+    ) {
+      void loadDriveRootForVariant(activeDriveVariant);
+    }
+  }, [
+    activePage,
+    activeDriveVariant,
+    googleUser,
+    hasAccessToken,
+    driveStates,
+    isLoadingFolders,
+    loadDriveRootForVariant,
+  ]);
+
+  const handleBrowseDriveFolders = useCallback(
+    async (options: {
+      parentId?: string;
+      mode?: DriveBrowseMode;
+      search?: string;
+      breadcrumbs?: DriveBreadcrumb[];
+    }) => {
+      const variant = activeDriveVariant;
+      const current = driveStates[variant];
+      const nextBreadcrumbs = options.breadcrumbs ?? current.breadcrumbs;
+      const nextMode = options.mode ?? current.browseMode;
+      const nextSearch =
+        options.search !== undefined ? options.search : current.searchQuery;
+      const defaultParent =
+        variant === "sendiri"
+          ? nextMode === "shared"
+            ? "shared"
+            : "root"
+          : DEFAULT_DRIVE_FOLDER_ID;
+      const activeParentId =
+        options.parentId ??
+        nextBreadcrumbs[nextBreadcrumbs.length - 1]?.id ??
+        defaultParent;
+
+      setDriveStates((prev) => ({
+        ...prev,
+        [variant]: {
+          ...prev[variant],
+          breadcrumbs: nextBreadcrumbs,
+          browseMode: nextMode,
+          searchQuery: nextSearch,
+        },
+      }));
+
+      const accessToken = getCachedAccessToken();
+      if (!accessToken) {
+        setHasAccessToken(false);
+        setTokenExpiredError(true);
+        setDriveStates((prev) => ({
+          ...prev,
+          [variant]: {
+            ...prev[variant],
+            error: {
+              message:
+                "Sesi akses Google Drive belum aktif. Klik tombol di bawah untuk mengaktifkan izin Google Drive.",
+              needsReauth: true,
+            },
+          },
+        }));
+        return;
+      }
+
+      setIsLoadingFolders(true);
+      setDriveStates((prev) => ({
+        ...prev,
+        [variant]: {
+          ...prev[variant],
+          error: null,
+        },
+      }));
+      try {
+        const folders = await fetchDriveFoldersViaApi(accessToken, {
+          parentId: activeParentId,
+          mode: nextMode,
+          search: nextSearch,
         });
+        setDriveStates((prev) => ({
+          ...prev,
+          [variant]: {
+            ...prev[variant],
+            folders,
+            loaded: true,
+          },
+        }));
+      } catch (err) {
+        const isApiErr = err instanceof GoogleFormApiError;
+        const isTokenExpired =
+          isApiErr &&
+          (err.status === 401 ||
+            err.code === "TOKEN_EXPIRED" ||
+            err.code === "AUTH_REQUIRED");
+        const needsReauth =
+          isTokenExpired ||
+          (isApiErr &&
+            err.code !== "DRIVE_API_DISABLED" &&
+            err.code !== "FOLDER_PERMISSION_DENIED" &&
+            (err.code === "INSUFFICIENT_SCOPE" ||
+              err.code === "PERMISSION_DENIED" ||
+              err.status === 403));
+
+        if (isTokenExpired) {
+          clearCachedAccessToken();
+          setHasAccessToken(false);
+          setTokenExpiredError(true);
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Gagal memuat daftar folder Google Drive.";
+        setDriveStates((prev) => ({
+          ...prev,
+          [variant]: {
+            ...prev[variant],
+            error: {
+              message: msg,
+              needsReauth,
+              code: isApiErr ? err.code : undefined,
+              source: "list",
+            },
+          },
+        }));
         notify("error", "Gagal Memuat Folder", msg);
       } finally {
         setIsLoadingFolders(false);
       }
     },
-    [driveBreadcrumbs, driveSearchQuery, notify]
+    [activeDriveVariant, driveStates, notify]
   );
 
   const handleRefreshDriveFolders = useCallback(async () => {
@@ -418,32 +633,50 @@ export default function App() {
     folderName: string,
     parentFolderId?: string
   ): Promise<boolean> => {
+    const variant = activeDriveVariant;
+    const current = driveStates[variant];
     const accessToken = getCachedAccessToken();
     if (!accessToken) {
       setHasAccessToken(false);
       setTokenExpiredError(true);
       const msg = "Silakan Login dengan Google terlebih dahulu.";
-      setDriveFolderError({
-        message: msg,
-        needsReauth: true,
-        code: "AUTH_REQUIRED",
-        source: "create",
-      });
+      setDriveStates((prev) => ({
+        ...prev,
+        [variant]: {
+          ...prev[variant],
+          error: {
+            message: msg,
+            needsReauth: true,
+            code: "AUTH_REQUIRED",
+            source: "create",
+          },
+        },
+      }));
       notify("error", "Sesi Google Diperlukan", msg);
       return false;
     }
 
     const activeCrumbId =
       parentFolderId ??
-      driveBreadcrumbs[driveBreadcrumbs.length - 1]?.id ??
-      DEFAULT_DRIVE_FOLDER_ID;
+      current.breadcrumbs[current.breadcrumbs.length - 1]?.id ??
+      (variant === "sendiri" ? "root" : DEFAULT_DRIVE_FOLDER_ID);
     const apiParentId =
-      activeCrumbId && activeCrumbId !== "root" && activeCrumbId !== "shared"
-        ? activeCrumbId
-        : DEFAULT_DRIVE_FOLDER_ID;
+      variant === "sendiri"
+        ? activeCrumbId && activeCrumbId !== "root" && activeCrumbId !== "shared"
+          ? activeCrumbId
+          : "root"
+        : activeCrumbId && activeCrumbId !== "root" && activeCrumbId !== "shared"
+          ? activeCrumbId
+          : DEFAULT_DRIVE_FOLDER_ID;
 
     setIsCreatingFolder(true);
-    setDriveFolderError(null);
+    setDriveStates((prev) => ({
+      ...prev,
+      [variant]: {
+        ...prev[variant],
+        error: null,
+      },
+    }));
     try {
       const folder = await createDriveFolderViaApi(
         accessToken,
@@ -451,22 +684,27 @@ export default function App() {
         apiParentId
       );
 
-      setDriveFolders((prev) =>
-        [folder, ...prev.filter((f) => f.id !== folder.id)].sort((a, b) =>
-          a.name.localeCompare(b.name, "id")
-        )
-      );
-
-      const parentLabel = driveBreadcrumbs.map((b) => b.name).join(" / ");
+      const parentLabel =
+        variant === "sendiri" && current.browseMode === "shared" && current.breadcrumbs[0]?.id === "shared"
+          ? "Drive Saya"
+          : current.breadcrumbs.map((b) => b.name).join(" / ");
       const displayPath = parentLabel
         ? `${parentLabel} / ${folder.name}`
         : folder.name;
 
-      setGoogleFormConfig((prev) => ({
+      setDriveStates((prev) => ({
         ...prev,
-        targetFolderId: folder.id,
-        targetFolderName: displayPath,
+        [variant]: {
+          ...prev[variant],
+          folders: [
+            folder,
+            ...prev[variant].folders.filter((f) => f.id !== folder.id),
+          ].sort((a, b) => a.name.localeCompare(b.name, "id")),
+          targetFolderId: folder.id,
+          targetFolderName: displayPath,
+        },
       }));
+
       notify(
         "success",
         "Folder Drive Dibuat",
@@ -498,12 +736,18 @@ export default function App() {
         err instanceof Error
           ? err.message
           : "Gagal membuat folder baru di Google Drive.";
-      setDriveFolderError({
-        message: msg,
-        needsReauth,
-        code: isApiErr ? err.code : undefined,
-        source: "create",
-      });
+      setDriveStates((prev) => ({
+        ...prev,
+        [variant]: {
+          ...prev[variant],
+          error: {
+            message: msg,
+            needsReauth,
+            code: isApiErr ? err.code : undefined,
+            source: "create",
+          },
+        },
+      }));
       notify("error", "Gagal Membuat Folder", msg);
       return false;
     } finally {
@@ -519,14 +763,17 @@ export default function App() {
     setIsSigningIn(true);
     setCreateFormError(null);
     setTokenExpiredError(false);
-    setDriveFolderError(null);
     setUnauthorizedDomainInfo(null);
     setOauthConsentBlockedInfo(null);
-    const initialBreadcrumbs: DriveBreadcrumb[] = [
-      { id: DEFAULT_DRIVE_FOLDER_ID, name: DEFAULT_DRIVE_FOLDER_NAME },
-    ];
-    setDriveBreadcrumbs(initialBreadcrumbs);
-    setDriveSearchQuery("");
+    const variantToPreload = activeDriveVariant;
+    setDriveStates((prev) => ({
+      ...prev,
+      [variantToPreload]: {
+        ...prev[variantToPreload],
+        error: null,
+        searchQuery: "",
+      },
+    }));
     try {
       const { profile, accessToken } = await signInWithGoogle(
         requestWorkspaceScopes,
@@ -534,11 +781,6 @@ export default function App() {
       );
       setGoogleUser(profile);
       setHasAccessToken(Boolean(accessToken));
-      setGoogleFormConfig((prev) => ({
-        ...prev,
-        targetFolderId: prev.targetFolderId || DEFAULT_DRIVE_FOLDER_ID,
-        targetFolderName: prev.targetFolderName || DEFAULT_DRIVE_FOLDER_NAME,
-      }));
       notify(
         "success",
         "Login Google Berhasil",
@@ -547,51 +789,7 @@ export default function App() {
 
       // Only preload Google Drive folders when Workspace access token was explicitly requested
       if (accessToken) {
-        setIsLoadingFolders(true);
-        Promise.all([
-          fetchDriveFolderInfoViaApi(accessToken, DEFAULT_DRIVE_FOLDER_ID).catch(
-            () => null
-          ),
-          fetchDriveFoldersViaApi(accessToken, {
-            parentId: DEFAULT_DRIVE_FOLDER_ID,
-            mode: "my-drive",
-          }),
-        ])
-          .then(([folderInfo, folders]) => {
-            setDriveFolders(folders);
-            setDriveFolderError(null);
-            if (folderInfo?.name) {
-              setDriveBreadcrumbs([{ id: folderInfo.id, name: folderInfo.name }]);
-              setGoogleFormConfig((prev) =>
-                prev.targetFolderId === DEFAULT_DRIVE_FOLDER_ID
-                  ? { ...prev, targetFolderName: folderInfo.name }
-                  : prev
-              );
-            }
-          })
-          .catch((err) => {
-            const isApiErr = err instanceof GoogleFormApiError;
-            const needsReauth =
-              isApiErr &&
-              err.code !== "DRIVE_API_DISABLED" &&
-              err.code !== "FOLDER_PERMISSION_DENIED" &&
-              (err.status === 401 ||
-                err.status === 403 ||
-                err.code === "TOKEN_EXPIRED" ||
-                err.code === "INSUFFICIENT_SCOPE" ||
-                err.code === "PERMISSION_DENIED");
-            const msg =
-              err instanceof Error
-                ? err.message
-                : "Gagal memuat daftar folder Google Drive.";
-            setDriveFolderError({
-              message: msg,
-              needsReauth,
-              code: isApiErr ? err.code : undefined,
-              source: "list",
-            });
-          })
-          .finally(() => setIsLoadingFolders(false));
+        void loadDriveRootForVariant(variantToPreload, accessToken);
       }
     } catch (err) {
       if (
@@ -625,6 +823,7 @@ export default function App() {
 
   const handleOpenDriveFolderByLink = useCallback(
     async (urlOrId: string): Promise<boolean> => {
+      const variant = activeDriveVariant;
       const folderId = extractDriveFolderId(urlOrId);
       if (!folderId) {
         notify(
@@ -639,18 +838,30 @@ export default function App() {
       if (!accessToken) {
         setHasAccessToken(false);
         setTokenExpiredError(true);
-        setDriveFolderError({
-          message:
-            "Sesi akses Google Drive belum aktif. Klik Perbarui Izin Google Drive terlebih dahulu.",
-          needsReauth: true,
-          code: "AUTH_REQUIRED",
-          source: "list",
-        });
+        setDriveStates((prev) => ({
+          ...prev,
+          [variant]: {
+            ...prev[variant],
+            error: {
+              message:
+                "Sesi akses Google Drive belum aktif. Klik Perbarui Izin Google Drive terlebih dahulu.",
+              needsReauth: true,
+              code: "AUTH_REQUIRED",
+              source: "list",
+            },
+          },
+        }));
         return false;
       }
 
       setIsLoadingFolders(true);
-      setDriveFolderError(null);
+      setDriveStates((prev) => ({
+        ...prev,
+        [variant]: {
+          ...prev[variant],
+          error: null,
+        },
+      }));
       try {
         const [folderInfo, subFolders] = await Promise.all([
           fetchDriveFolderInfoViaApi(accessToken, folderId),
@@ -660,13 +871,19 @@ export default function App() {
           }),
         ]);
 
-        setDriveSearchQuery("");
-        setDriveBreadcrumbs([{ id: folderInfo.id, name: folderInfo.name }]);
-        setDriveFolders(subFolders);
-        setGoogleFormConfig((prev) => ({
+        setDriveStates((prev) => ({
           ...prev,
-          targetFolderId: folderInfo.id,
-          targetFolderName: folderInfo.name,
+          [variant]: {
+            ...prev[variant],
+            searchQuery: "",
+            browseMode: "my-drive",
+            loaded: true,
+            breadcrumbs: [{ id: folderInfo.id, name: folderInfo.name }],
+            folders: subFolders,
+            targetFolderId: folderInfo.id,
+            targetFolderName: folderInfo.name,
+            error: null,
+          },
         }));
         notify(
           "success",
@@ -699,19 +916,25 @@ export default function App() {
           err instanceof Error
             ? err.message
             : "Gagal membuka folder dari tautan Google Drive.";
-        setDriveFolderError({
-          message: msg,
-          needsReauth,
-          code: isApiErr ? err.code : undefined,
-          source: "list",
-        });
+        setDriveStates((prev) => ({
+          ...prev,
+          [variant]: {
+            ...prev[variant],
+            error: {
+              message: msg,
+              needsReauth,
+              code: isApiErr ? err.code : undefined,
+              source: "list",
+            },
+          },
+        }));
         notify("error", "Gagal Membuka Folder", msg);
         return false;
       } finally {
         setIsLoadingFolders(false);
       }
     },
-    [notify]
+    [activeDriveVariant, notify]
   );
 
   const handleLogoutGoogle = async () => {
@@ -719,17 +942,7 @@ export default function App() {
       await logoutGoogle();
       setGoogleUser(null);
       setHasAccessToken(false);
-      setDriveFolders([]);
-      setDriveFolderError(null);
-      setDriveBreadcrumbs([
-        { id: DEFAULT_DRIVE_FOLDER_ID, name: DEFAULT_DRIVE_FOLDER_NAME },
-      ]);
-      setDriveSearchQuery("");
-      setGoogleFormConfig((prev) => ({
-        ...prev,
-        targetFolderId: DEFAULT_DRIVE_FOLDER_ID,
-        targetFolderName: DEFAULT_DRIVE_FOLDER_NAME,
-      }));
+      setDriveStates(createInitialDriveStates());
       notify("info", "Berhasil Logout", "Sesi Google Anda telah diakhiri.");
     } catch {
       notify("error", "Gagal Logout");
@@ -903,13 +1116,19 @@ export default function App() {
       return;
     }
 
+    const effectiveConfig: GoogleFormConfig = {
+      ...googleFormConfig,
+      targetFolderId: activeDriveState.targetFolderId,
+      targetFolderName: activeDriveState.targetFolderName,
+    };
+
     setIsCreatingForm(true);
     setCreateFormError(null);
     setTokenExpiredError(false);
     try {
       const result = await createGoogleFormViaApi(
         accessToken,
-        googleFormConfig,
+        effectiveConfig,
         selectedQuestions
       );
       setCreatedFormResult(result);
@@ -1096,6 +1315,17 @@ export default function App() {
     );
   };
 
+  const navigateTo = useCallback((page: NavPage) => {
+    if (page === "google-form") {
+      setPreferredDriveVariant("terpilih");
+      setCreatedFormResult(null);
+    } else if (page === "google-form-personal") {
+      setPreferredDriveVariant("sendiri");
+      setCreatedFormResult(null);
+    }
+    setActivePage(page);
+  }, []);
+
   if (!hydrated) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50">
@@ -1111,7 +1341,7 @@ export default function App() {
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
       <Sidebar
         activePage={activePage}
-        onNavigate={setActivePage}
+        onNavigate={navigateTo}
         bankCount={appState.bankQuestions.length}
         draftCount={appState.workingQuestions.length}
         formHistoryCount={appState.formHistory.length}
@@ -1332,7 +1562,7 @@ export default function App() {
             </div>
           ) : (
             <>
-              {activePage === "dashboard" && (
+          {activePage === "dashboard" && (
             <DashboardView
               stats={appState.stats}
               bankQuestions={appState.bankQuestions}
@@ -1344,7 +1574,7 @@ export default function App() {
               isSigningIn={isSigningIn}
               onLoginGoogle={(force) => void handleLoginGoogle(force)}
               onLogoutGoogle={() => void handleLogoutGoogle()}
-              onNavigate={setActivePage}
+              onNavigate={navigateTo}
             />
           )}
 
@@ -1383,7 +1613,7 @@ export default function App() {
               onDeleteBankQuestions={handleDeleteBankQuestions}
               onImportBankJson={handleImportBankJson}
               onCreateExamPacket={handleOpenInEditor}
-              onNavigateGenerate={() => setActivePage("generate")}
+              onNavigateGenerate={() => navigateTo("generate")}
               onNotify={notify}
             />
           )}
@@ -1426,7 +1656,11 @@ export default function App() {
                     appState.workingQuestions.map((q) => q.id)
                   );
                 }
-                setActivePage("google-form");
+                navigateTo(
+                  preferredDriveVariant === "sendiri"
+                    ? "google-form-personal"
+                    : "google-form"
+                );
               }}
               onRecordExport={(format, count) =>
                 setAppState((prev) => ({
@@ -1454,8 +1688,18 @@ export default function App() {
             />
           )}
 
-          {activePage === "google-form" && (
+          {(activePage === "google-form" ||
+            activePage === "google-form-personal") && (
             <GoogleFormView
+              driveVariant={activeDriveVariant}
+              driveBrowseMode={activeDriveState.browseMode}
+              onSwitchDriveVariant={(variant) =>
+                navigateTo(
+                  variant === "sendiri"
+                    ? "google-form-personal"
+                    : "google-form"
+                )
+              }
               googleUser={googleUser}
               hasAccessToken={hasAccessToken}
               isSigningIn={isSigningIn}
@@ -1469,8 +1713,31 @@ export default function App() {
                 }))
               }
               bankQuestions={appState.bankQuestions}
-              formConfig={googleFormConfig}
-              onChangeFormConfig={setGoogleFormConfig}
+              formConfig={{
+                ...googleFormConfig,
+                targetFolderId: activeDriveState.targetFolderId,
+                targetFolderName: activeDriveState.targetFolderName,
+              }}
+              onChangeFormConfig={(next) => {
+                setGoogleFormConfig(next);
+                if (
+                  next.targetFolderId !== activeDriveState.targetFolderId ||
+                  next.targetFolderName !== activeDriveState.targetFolderName
+                ) {
+                  setDriveStates((prev) => ({
+                    ...prev,
+                    [activeDriveVariant]: {
+                      ...prev[activeDriveVariant],
+                      targetFolderId:
+                        next.targetFolderId ??
+                        prev[activeDriveVariant].targetFolderId,
+                      targetFolderName:
+                        next.targetFolderName ??
+                        prev[activeDriveVariant].targetFolderName,
+                    },
+                  }));
+                }
+              }}
               selectedIds={googleFormSelectedIds}
               onChangeSelectedIds={setGoogleFormSelectedIds}
               isCreating={isCreatingForm}
@@ -1479,12 +1746,12 @@ export default function App() {
               createdResult={createdFormResult}
               onSubmitCreateForm={handleSubmitCreateForm}
               onResetResult={() => setCreatedFormResult(null)}
-              driveFolders={driveFolders}
+              driveFolders={activeDriveState.folders}
               isLoadingFolders={isLoadingFolders}
               isCreatingFolder={isCreatingFolder}
-              driveFolderError={driveFolderError}
-              driveBreadcrumbs={driveBreadcrumbs}
-              driveSearchQuery={driveSearchQuery}
+              driveFolderError={activeDriveState.error}
+              driveBreadcrumbs={activeDriveState.breadcrumbs}
+              driveSearchQuery={activeDriveState.searchQuery}
               onBrowseDriveFolders={handleBrowseDriveFolders}
               onRefreshDriveFolders={handleRefreshDriveFolders}
               onCreateDriveFolder={handleCreateDriveFolder}
@@ -1502,8 +1769,8 @@ export default function App() {
                   `${cloned.length} soal dari Bank Soal siap dipilih.`
                 );
               }}
-              onGoToEditor={() => setActivePage("preview")}
-              onGoToGenerate={() => setActivePage("generate")}
+              onGoToEditor={() => navigateTo("preview")}
+              onGoToGenerate={() => navigateTo("generate")}
               onNotify={notify}
             />
           )}
@@ -1520,7 +1787,11 @@ export default function App() {
               }}
               onCreateNewForm={() => {
                 setCreatedFormResult(null);
-                setActivePage("google-form");
+                navigateTo(
+                  preferredDriveVariant === "sendiri"
+                    ? "google-form-personal"
+                    : "google-form"
+                );
               }}
               onNotify={notify}
             />

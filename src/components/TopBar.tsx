@@ -20,7 +20,11 @@ const PAGE_LABELS: Record<NavPage, { title: string; section: string }> = {
   bank: { title: "Bank Soal", section: "Koleksi Lokal" },
   preview: { title: "Preview & Editor Soal", section: "Lembar Kerja" },
   "google-form": {
-    title: "Buat Google Form Otomatis",
+    title: "Buat Google Form · Folder Terpilih",
+    section: "Google Forms",
+  },
+  "google-form-personal": {
+    title: "Buat Google Form · Drive Sendiri",
     section: "Google Forms",
   },
   history: { title: "Riwayat Google Form", section: "Google Forms" },
