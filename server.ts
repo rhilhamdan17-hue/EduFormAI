@@ -273,6 +273,33 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: "10mb" }));
 
+  // Allow cross-origin requests from static frontends (e.g. GitHub Pages) to /api/*
+  const allowedOriginsRaw = (process.env.ALLOWED_ORIGIN || "*").trim();
+  const allowedOrigins = allowedOriginsRaw
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+  app.use("/api", (req: Request, res: Response, next) => {
+    const reqOrigin = req.headers.origin;
+    if (allowedOrigins.includes("*")) {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+    } else if (reqOrigin && allowedOrigins.includes(reqOrigin)) {
+      res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      res.setHeader("Vary", "Origin");
+    }
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Authorization"
+    );
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({ status: "ok" });
   });

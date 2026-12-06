@@ -17,6 +17,29 @@ function createId(): string {
   return `q_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "")
+  .trim()
+  .replace(/\/+$/, "");
+
+function buildApiUrl(endpointPath: string): string {
+  return API_BASE_URL ? `${API_BASE_URL}${endpointPath}` : endpointPath;
+}
+
+async function parseJsonResponse<T>(res: Response): Promise<T> {
+  const contentType = res.headers.get("content-type") || "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    if (res.status === 404 && !API_BASE_URL) {
+      throw new Error(
+        "Server API AI belum terhubung di hosting statis ini. Agar fitur AI tetap aktif di GitHub Pages, jalankan backend Node.js (misal di Render/Railway/Cloud Run) lalu isi variabel VITE_API_BASE_URL di pengaturan GitHub Actions."
+      );
+    }
+    throw new Error(
+      `Respon server tidak valid (HTTP ${res.status}). Pastikan server backend AI aktif.`
+    );
+  }
+  return (await res.json().catch(() => ({}))) as T;
+}
+
 const VALID_TYPES: QuestionType[] = [
   "Pilihan Ganda",
   "Pilihan Ganda Kompleks",
@@ -44,13 +67,13 @@ function normalizeDifficulty(input: string): DifficultyLevel {
 export async function generateQuestionsViaApi(
   values: GenerateFormValues
 ): Promise<QuestionItem[]> {
-  const res = await fetch("/api/questions/generate", {
+  const res = await fetch(buildApiUrl("/api/questions/generate"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(values),
   });
 
-  const data = (await res.json().catch(() => ({}))) as {
+  const data = await parseJsonResponse<{
     error?: string;
     questions?: Array<{
       stem: string;
@@ -61,7 +84,7 @@ export async function generateQuestionsViaApi(
       difficulty: string;
       weight: number;
     }>;
-  };
+  }>(res);
 
   if (!res.ok) {
     throw new Error(data.error || "Gagal membuat soal dengan AI.");
@@ -95,7 +118,7 @@ export async function generateQuestionsViaApi(
 export async function analyzeQuestionViaApi(
   question: QuestionItem
 ): Promise<QuestionAnalysisResult> {
-  const res = await fetch("/api/questions/analyze", {
+  const res = await fetch(buildApiUrl("/api/questions/analyze"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -107,9 +130,11 @@ export async function analyzeQuestionViaApi(
     }),
   });
 
-  const data = (await res.json().catch(() => ({}))) as QuestionAnalysisResult & {
-    error?: string;
-  };
+  const data = await parseJsonResponse<
+    QuestionAnalysisResult & {
+      error?: string;
+    }
+  >(res);
 
   if (!res.ok) {
     throw new Error(data.error || "Gagal menganalisis soal dengan AI.");
@@ -138,12 +163,12 @@ export async function importDocumentViaApi(
   const formData = new FormData();
   formData.append("file", file);
 
-  const res = await fetch("/api/documents/import", {
+  const res = await fetch(buildApiUrl("/api/documents/import"), {
     method: "POST",
     body: formData,
   });
 
-  const data = (await res.json().catch(() => ({}))) as {
+  const data = await parseJsonResponse<{
     error?: string;
     fileName?: string;
     extractionMode?: string;
@@ -160,7 +185,7 @@ export async function importDocumentViaApi(
       needsVerification: boolean;
       verificationReason: string;
     }>;
-  };
+  }>(res);
 
   if (!res.ok) {
     throw new Error(data.error || "Gagal memproses dokumen yang diunggah.");
@@ -214,7 +239,7 @@ export async function createGoogleFormViaApi(
   config: GoogleFormConfig,
   questions: QuestionItem[]
 ): Promise<CreateGoogleFormResponse> {
-  const res = await fetch("/api/google-forms/create", {
+  const res = await fetch(buildApiUrl("/api/google-forms/create"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -233,12 +258,12 @@ export async function createGoogleFormViaApi(
     }),
   });
 
-  const data = (await res.json().catch(() => ({}))) as Partial<
-    CreateGoogleFormResponse
-  > & {
-    error?: string;
-    code?: string;
-  };
+  const data = await parseJsonResponse<
+    Partial<CreateGoogleFormResponse> & {
+      error?: string;
+      code?: string;
+    }
+  >(res);
 
   if (!res.ok) {
     throw new GoogleFormApiError(
@@ -265,14 +290,17 @@ export async function fetchDriveFoldersViaApi(
   if (options?.search?.trim()) params.set("search", options.search.trim());
   const qs = params.toString();
 
-  const res = await fetch(`/api/drive/folders${qs ? `?${qs}` : ""}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  const data = (await res.json().catch(() => ({}))) as {
+  const res = await fetch(
+    buildApiUrl(`/api/drive/folders${qs ? `?${qs}` : ""}`),
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+  const data = await parseJsonResponse<{
     folders?: DriveFolder[];
     error?: string;
     code?: string;
-  };
+  }>(res);
   if (!res.ok) {
     throw new GoogleFormApiError(
       data.error || "Gagal memuat daftar folder Google Drive.",
@@ -288,16 +316,18 @@ export async function fetchDriveFolderInfoViaApi(
   folderId: string
 ): Promise<DriveFolder> {
   const res = await fetch(
-    `/api/drive/folder-info?folderId=${encodeURIComponent(folderId)}`,
+    buildApiUrl(
+      `/api/drive/folder-info?folderId=${encodeURIComponent(folderId)}`
+    ),
     {
       headers: { Authorization: `Bearer ${accessToken}` },
     }
   );
-  const data = (await res.json().catch(() => ({}))) as {
+  const data = await parseJsonResponse<{
     folder?: DriveFolder;
     error?: string;
     code?: string;
-  };
+  }>(res);
   if (!res.ok || !data.folder) {
     throw new GoogleFormApiError(
       data.error || "Gagal membaca informasi folder Google Drive.",
@@ -318,7 +348,7 @@ export async function createDriveFolderViaApi(
     payload.parentFolderId = parentFolderId;
   }
 
-  const res = await fetch("/api/drive/folders", {
+  const res = await fetch(buildApiUrl("/api/drive/folders"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -326,11 +356,11 @@ export async function createDriveFolderViaApi(
     },
     body: JSON.stringify(payload),
   });
-  const data = (await res.json().catch(() => ({}))) as {
+  const data = await parseJsonResponse<{
     folder?: DriveFolder;
     error?: string;
     code?: string;
-  };
+  }>(res);
   if (!res.ok || !data.folder) {
     throw new GoogleFormApiError(
       data.error || "Gagal membuat folder baru di Google Drive.",
