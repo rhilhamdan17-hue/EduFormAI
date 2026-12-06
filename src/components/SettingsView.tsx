@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, Save, Trash2 } from "lucide-react";
 import type { AppSettings, QuestionItem } from "../types/question";
 import { ConfirmModal } from "./ConfirmModal";
@@ -25,16 +25,12 @@ export function SettingsView({
   const [form, setForm] = useState<AppSettings>(settings);
   const [confirmReset, setConfirmReset] = useState(false);
 
+  useEffect(() => {
+    setForm(settings);
+  }, [settings]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.schoolName.trim() || !form.teacherName.trim()) {
-      onNotify(
-        "error",
-        "Input Tidak Lengkap",
-        "Nama Sekolah dan Nama Guru tidak boleh kosong."
-      );
-      return;
-    }
     onSaveSettings(form);
     onNotify(
       "success",
@@ -80,7 +76,7 @@ export function SettingsView({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="block text-xs font-semibold text-slate-700">
-                Nama Sekolah *
+                Nama Sekolah
               </label>
               <input
                 type="text"
@@ -88,13 +84,14 @@ export function SettingsView({
                 onChange={(e) =>
                   setForm({ ...form, schoolName: e.target.value })
                 }
-                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                placeholder="Kosongkan jika diisi manual per ujian"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
               />
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-slate-700">
-                Nama Guru *
+                Nama Guru
               </label>
               <input
                 type="text"
@@ -102,7 +99,8 @@ export function SettingsView({
                 onChange={(e) =>
                   setForm({ ...form, teacherName: e.target.value })
                 }
-                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                placeholder="Kosongkan jika diisi manual per ujian"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
               />
             </div>
           </div>
@@ -115,7 +113,8 @@ export function SettingsView({
               type="text"
               value={form.examTitle}
               onChange={(e) => setForm({ ...form, examTitle: e.target.value })}
-              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+              placeholder="Contoh: Penilaian Harian / Evaluasi Pembelajaran"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
 
@@ -130,7 +129,8 @@ export function SettingsView({
                 onChange={(e) =>
                   setForm({ ...form, defaultSubject: e.target.value })
                 }
-                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                placeholder="Opsional"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
               />
             </div>
 
@@ -144,7 +144,8 @@ export function SettingsView({
                 onChange={(e) =>
                   setForm({ ...form, defaultGrade: e.target.value })
                 }
-                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                placeholder="Opsional"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
               />
             </div>
 
@@ -158,7 +159,8 @@ export function SettingsView({
                 onChange={(e) =>
                   setForm({ ...form, defaultLanguage: e.target.value })
                 }
-                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                placeholder="Opsional (default Indonesia)"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
               />
             </div>
           </div>

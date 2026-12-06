@@ -11,13 +11,22 @@ const DB_VERSION = 1;
 const STORE_NAME = "app_state";
 const LS_FALLBACK_KEY = "ai_question_generator_state_v1";
 
-export const DEFAULT_SETTINGS: AppSettings = {
+const LEGACY_DEFAULT_SETTINGS = {
   schoolName: "SMA Negeri 1 Nusantara",
   teacherName: "Guru Mata Pelajaran",
   defaultSubject: "Matematika",
   defaultGrade: "Kelas X / Fase E",
   defaultLanguage: "Bahasa Indonesia",
   examTitle: "Penilaian Harian / Evaluasi Pembelajaran",
+};
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  schoolName: "",
+  teacherName: "",
+  defaultSubject: "",
+  defaultGrade: "",
+  defaultLanguage: "",
+  examTitle: "",
   defaultInstructions:
     "1. Bacalah setiap butir soal dengan cermat sebelum menjawab.\n2. Kerjakan terlebih dahulu soal yang dianggap paling mudah.\n3. Periksa kembali seluruh jawaban Anda sebelum dikumpulkan.",
 };
@@ -35,6 +44,7 @@ export interface PersistedAppState {
   formHistory: GoogleFormHistoryItem[];
   activities: ActivityLog[];
   settings: AppSettings;
+  settingsMigratedEmptyV2?: boolean;
   stats: AppStats;
 }
 
@@ -46,6 +56,7 @@ export const INITIAL_STATE: PersistedAppState = {
   formHistory: [],
   activities: [],
   settings: DEFAULT_SETTINGS,
+  settingsMigratedEmptyV2: true,
   stats: {
     totalGenerated: 0,
     totalImportedDocs: 0,
@@ -151,6 +162,36 @@ export async function clearAllAppState(): Promise<void> {
 function mergeWithDefaults(
   partial: Partial<PersistedAppState>
 ): PersistedAppState {
+  const mergedSettings: AppSettings = {
+    ...DEFAULT_SETTINGS,
+    ...(partial.settings ?? {}),
+  };
+
+  if (!partial.settingsMigratedEmptyV2) {
+    if (mergedSettings.schoolName === LEGACY_DEFAULT_SETTINGS.schoolName) {
+      mergedSettings.schoolName = "";
+    }
+    if (mergedSettings.teacherName === LEGACY_DEFAULT_SETTINGS.teacherName) {
+      mergedSettings.teacherName = "";
+    }
+    if (
+      mergedSettings.defaultSubject === LEGACY_DEFAULT_SETTINGS.defaultSubject
+    ) {
+      mergedSettings.defaultSubject = "";
+    }
+    if (mergedSettings.defaultGrade === LEGACY_DEFAULT_SETTINGS.defaultGrade) {
+      mergedSettings.defaultGrade = "";
+    }
+    if (
+      mergedSettings.defaultLanguage === LEGACY_DEFAULT_SETTINGS.defaultLanguage
+    ) {
+      mergedSettings.defaultLanguage = "";
+    }
+    if (mergedSettings.examTitle === LEGACY_DEFAULT_SETTINGS.examTitle) {
+      mergedSettings.examTitle = "";
+    }
+  }
+
   return {
     bankQuestions: Array.isArray(partial.bankQuestions)
       ? partial.bankQuestions
@@ -164,10 +205,8 @@ function mergeWithDefaults(
     importSummary: partial.importSummary ?? null,
     formHistory: Array.isArray(partial.formHistory) ? partial.formHistory : [],
     activities: Array.isArray(partial.activities) ? partial.activities : [],
-    settings: {
-      ...DEFAULT_SETTINGS,
-      ...(partial.settings ?? {}),
-    },
+    settings: mergedSettings,
+    settingsMigratedEmptyV2: true,
     stats: {
       totalGenerated: partial.stats?.totalGenerated ?? 0,
       totalImportedDocs: partial.stats?.totalImportedDocs ?? 0,

@@ -77,7 +77,7 @@ export function DashboardView({
               AI Question Generator &amp; Automatic Google Form Creator
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
-              Buat soal ujian dengan Gemini AI, impor dokumen PDF/DOC/DOCX,
+              Buat soal ujian dengan EduForm Ai, impor dokumen PDF/DOC/DOCX,
               sunting butir soal beserta kunci dan poin nilai, lalu terbitkan
               langsung sebagai Google Form di akun Google Anda.
             </p>

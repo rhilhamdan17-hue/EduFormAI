@@ -5,6 +5,7 @@ import {
   Download,
   Edit3,
   FilePlus2,
+  Filter,
   Search,
   Square,
   Trash2,
@@ -84,7 +85,16 @@ export function BankView({
     [bankQuestions]
   );
 
+  const hasActiveFilter =
+    search.trim().length > 0 ||
+    subjectFilter !== "all" ||
+    gradeFilter !== "all" ||
+    topicFilter !== "all";
+
   const filtered = useMemo(() => {
+    if (!hasActiveFilter) {
+      return [];
+    }
     const query = search.trim().toLowerCase();
     return bankQuestions.filter((q) => {
       if (subjectFilter !== "all" && q.subject !== subjectFilter) return false;
@@ -98,7 +108,14 @@ export function BankView({
         q.answerKey.toLowerCase().includes(query)
       );
     });
-  }, [bankQuestions, search, subjectFilter, gradeFilter, topicFilter]);
+  }, [
+    bankQuestions,
+    hasActiveFilter,
+    search,
+    subjectFilter,
+    gradeFilter,
+    topicFilter,
+  ]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) =>
@@ -243,8 +260,9 @@ export function BankView({
               Bank Soal Lokal
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-              Total {bankQuestions.length} butir soal tersimpan ·{" "}
-              {filtered.length} tampil sesuai filter
+              {hasActiveFilter
+                ? `Total ${bankQuestions.length} butir soal tersimpan · ${filtered.length} tampil sesuai filter`
+                : `Total ${bankQuestions.length} butir soal tersimpan · Pilih filter atau ketik pencarian untuk menampilkan soal`}
             </p>
           </div>
 
@@ -331,6 +349,23 @@ export function BankView({
             ))}
           </select>
         </div>
+
+        {hasActiveFilter && (
+          <div className="mt-3 flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setSearch("");
+                setSubjectFilter("all");
+                setGradeFilter("all");
+                setTopicFilter("all");
+              }}
+              className="text-xs font-semibold text-blue-600 hover:text-blue-700"
+            >
+              Reset Semua Filter
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Selection Bar */}
@@ -388,6 +423,20 @@ export function BankView({
             >
               Buat Soal dengan AI
             </button>
+          </div>
+        ) : !hasActiveFilter ? (
+          <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+              <Filter className="h-6 w-6" />
+            </div>
+            <p className="mt-3 text-sm font-semibold text-slate-900">
+              Filter Soal Terlebih Dahulu
+            </p>
+            <p className="mt-1 max-w-md text-xs leading-relaxed text-slate-500">
+              Tersedia {bankQuestions.length} butir soal di Bank Soal. Pilih
+              Mata Pelajaran, Kelas / Fase, Materi, atau masukkan kata kunci
+              pencarian di atas untuk menampilkan soal.
+            </p>
           </div>
         ) : filtered.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-16 text-center">

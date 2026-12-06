@@ -321,7 +321,8 @@ export function PreviewEditorView({
               onChange={(e) =>
                 onChangeExamMeta({ ...examMeta, schoolName: e.target.value })
               }
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+              placeholder="Contoh: SMK Negeri 1..."
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
           <div>
@@ -334,7 +335,8 @@ export function PreviewEditorView({
               onChange={(e) =>
                 onChangeExamMeta({ ...examMeta, subject: e.target.value })
               }
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+              placeholder="Contoh: Matematika"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
           <div>
@@ -347,7 +349,8 @@ export function PreviewEditorView({
               onChange={(e) =>
                 onChangeExamMeta({ ...examMeta, grade: e.target.value })
               }
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+              placeholder="Contoh: Kelas XI / Fase F"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
           <div>
@@ -360,7 +363,8 @@ export function PreviewEditorView({
               onChange={(e) =>
                 onChangeExamMeta({ ...examMeta, teacherName: e.target.value })
               }
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+              placeholder="Contoh: Nama Guru"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
         </div>
@@ -375,7 +379,8 @@ export function PreviewEditorView({
               onChange={(e) =>
                 onChangeExamMeta({ ...examMeta, examTitle: e.target.value })
               }
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+              placeholder="Contoh: Penilaian Harian / Evaluasi"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
           <div>

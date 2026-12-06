@@ -1192,7 +1192,8 @@ export function GoogleFormView({
                       subject: e.target.value,
                     })
                   }
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  placeholder="Contoh: Biologi"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm placeholder:text-slate-400"
                 />
               </div>
               <div>
@@ -1210,7 +1211,8 @@ export function GoogleFormView({
                       educationLevel: detectEducationLevel(nextGrade),
                     });
                   }}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  placeholder="Contoh: Kelas XI"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm placeholder:text-slate-400"
                 />
               </div>
               <div>
@@ -1226,7 +1228,8 @@ export function GoogleFormView({
                       teacherName: e.target.value,
                     })
                   }
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  placeholder="Contoh: Nama Guru"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm placeholder:text-slate-400"
                 />
               </div>
             </div>

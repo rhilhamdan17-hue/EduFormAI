@@ -115,10 +115,6 @@ export function GenerateView({
       setValidationError("Jumlah soal harus antara 1 sampai 30 butir.");
       return;
     }
-    if (!formValues.language.trim()) {
-      setValidationError("Bahasa soal wajib diisi.");
-      return;
-    }
 
     setSavedFlag(false);
     await onSubmitGenerate();

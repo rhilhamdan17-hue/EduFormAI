@@ -538,11 +538,6 @@ export default function App() {
         ...prev,
         targetFolderId: prev.targetFolderId || DEFAULT_DRIVE_FOLDER_ID,
         targetFolderName: prev.targetFolderName || DEFAULT_DRIVE_FOLDER_NAME,
-        teacherName:
-          prev.teacherName === DEFAULT_SETTINGS.teacherName &&
-          profile.displayName
-            ? profile.displayName
-            : prev.teacherName,
       }));
       notify(
         "success",
@@ -746,7 +741,10 @@ export default function App() {
     setIsGenerating(true);
     setGenerateError(null);
     try {
-      const items = await generateQuestionsViaApi(generateForm);
+      const items = await generateQuestionsViaApi({
+        ...generateForm,
+        language: generateForm.language.trim() || "Bahasa Indonesia",
+      });
       setGeneratedPreview(items);
       setAppState((prev) => ({
         ...prev,
@@ -1059,6 +1057,21 @@ export default function App() {
     setGeneratedPreview([]);
     setGoogleFormSelectedIds([]);
     setCreatedFormResult(null);
+    setGenerateForm({
+      subject: DEFAULT_SETTINGS.defaultSubject,
+      grade: DEFAULT_SETTINGS.defaultGrade,
+      educationLevel: detectEducationLevel(
+        DEFAULT_SETTINGS.defaultGrade,
+        DEFAULT_SETTINGS.schoolName
+      ),
+      topic: "",
+      learningObjective: "",
+      count: 5,
+      questionType: "Pilihan Ganda",
+      difficulty: "Sedang",
+      language: DEFAULT_SETTINGS.defaultLanguage,
+      sourceMaterialText: "",
+    });
     setExamMeta({
       schoolName: DEFAULT_SETTINGS.schoolName,
       subject: DEFAULT_SETTINGS.defaultSubject,
@@ -1067,6 +1080,15 @@ export default function App() {
       examTitle: DEFAULT_SETTINGS.examTitle,
       instructions: DEFAULT_SETTINGS.defaultInstructions,
     });
+    setGoogleFormConfig((prev) => ({
+      ...prev,
+      title: DEFAULT_SETTINGS.examTitle,
+      description: "",
+      subject: DEFAULT_SETTINGS.defaultSubject,
+      grade: DEFAULT_SETTINGS.defaultGrade,
+      teacherName: DEFAULT_SETTINGS.teacherName,
+      instructions: DEFAULT_SETTINGS.defaultInstructions,
+    }));
     notify(
       "info",
       "Data Lokal Direset",
