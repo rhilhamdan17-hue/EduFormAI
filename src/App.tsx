@@ -1,0 +1,1219 @@
+import { useCallback, useEffect, useState } from "react";
+import { Loader2 } from "lucide-react";
+import { BankView } from "./components/BankView";
+import { DashboardView } from "./components/DashboardView";
+import { FormHistoryView } from "./components/FormHistoryView";
+import { GenerateView } from "./components/GenerateView";
+import { GoogleFormView } from "./components/GoogleFormView";
+import { ImportView } from "./components/ImportView";
+import { PreviewEditorView } from "./components/PreviewEditorView";
+import { SettingsView } from "./components/SettingsView";
+import { Sidebar } from "./components/Sidebar";
+import { ToastContainer, type ToastMessage } from "./components/Toast";
+import { TopBar } from "./components/TopBar";
+import {
+  createDriveFolderViaApi,
+  createGoogleFormViaApi,
+  fetchDriveFolderInfoViaApi,
+  fetchDriveFoldersViaApi,
+  generateQuestionsViaApi,
+  GoogleFormApiError,
+  importDocumentViaApi,
+} from "./lib/api";
+import {
+  DEFAULT_DRIVE_FOLDER_ID,
+  DEFAULT_DRIVE_FOLDER_NAME,
+  extractDriveFolderId,
+} from "./lib/driveUtils";
+import {
+  clearCachedAccessToken,
+  getCachedAccessToken,
+  logoutGoogle,
+  signInWithGoogle,
+  subscribeGoogleAuth,
+} from "./lib/firebaseAuth";
+import { detectEducationLevel } from "./lib/educationLevel";
+import {
+  clearAllAppState,
+  DEFAULT_SETTINGS,
+  INITIAL_STATE,
+  loadAppState,
+  saveAppState,
+  type PersistedAppState,
+} from "./lib/storage";
+import type {
+  ActivityLog,
+  AppSettings,
+  CreateGoogleFormResponse,
+  DriveBreadcrumb,
+  DriveFolder,
+  ExamDocumentMeta,
+  GenerateFormValues,
+  GoogleFormConfig,
+  GoogleFormHistoryItem,
+  GoogleUserProfile,
+  NavPage,
+  QuestionItem,
+} from "./types/question";
+
+function createLogId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `act_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export default function App() {
+  const [hydrated, setHydrated] = useState(false);
+  const [appState, setAppState] = useState<PersistedAppState>(INITIAL_STATE);
+  const [activePage, setActivePage] = useState<NavPage>("dashboard");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  // Google OAuth 2.0 state (access token is kept strictly in memory in firebaseAuth.ts)
+  const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
+  const [hasAccessToken, setHasAccessToken] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+
+  // Generate Soal workspace state
+  const [generateForm, setGenerateForm] = useState<GenerateFormValues>({
+    subject: DEFAULT_SETTINGS.defaultSubject,
+    grade: DEFAULT_SETTINGS.defaultGrade,
+    educationLevel: detectEducationLevel(
+      DEFAULT_SETTINGS.defaultGrade,
+      DEFAULT_SETTINGS.schoolName
+    ),
+    topic: "",
+    learningObjective: "",
+    count: 5,
+    questionType: "Pilihan Ganda",
+    difficulty: "Sedang",
+    language: DEFAULT_SETTINGS.defaultLanguage,
+    sourceMaterialText: "",
+  });
+  const [generatedPreview, setGeneratedPreview] = useState<QuestionItem[]>([]);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState<string | null>(null);
+
+  // Import workspace loading/error state
+  const [isImporting, setIsImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  // Active exam metadata for Preview & Export
+  const [examMeta, setExamMeta] = useState<ExamDocumentMeta>({
+    schoolName: DEFAULT_SETTINGS.schoolName,
+    subject: DEFAULT_SETTINGS.defaultSubject,
+    grade: DEFAULT_SETTINGS.defaultGrade,
+    teacherName: DEFAULT_SETTINGS.teacherName,
+    examTitle: DEFAULT_SETTINGS.examTitle,
+    instructions: DEFAULT_SETTINGS.defaultInstructions,
+  });
+
+  // Google Form Creator state
+  const [googleFormConfig, setGoogleFormConfig] = useState<GoogleFormConfig>({
+    title: DEFAULT_SETTINGS.examTitle,
+    description: "",
+    subject: DEFAULT_SETTINGS.defaultSubject,
+    grade: DEFAULT_SETTINGS.defaultGrade,
+    educationLevel: detectEducationLevel(
+      DEFAULT_SETTINGS.defaultGrade,
+      DEFAULT_SETTINGS.schoolName
+    ),
+    teacherName: DEFAULT_SETTINGS.teacherName,
+    instructions: DEFAULT_SETTINGS.defaultInstructions,
+    isQuiz: true,
+    emailCollection: "VERIFIED",
+    shuffleOptions: false,
+    autoNumberQuestions: true,
+    autoLabelOptions: true,
+    shuffleQuestionsOnCreate: true,
+    targetFolderId: DEFAULT_DRIVE_FOLDER_ID,
+    targetFolderName: DEFAULT_DRIVE_FOLDER_NAME,
+    wantLimitOneResponse: true,
+    wantShuffleQuestions: true,
+    wantReleaseScoreImmediately: false,
+  });
+  const [googleFormSelectedIds, setGoogleFormSelectedIds] = useState<string[]>(
+    []
+  );
+  const [isCreatingForm, setIsCreatingForm] = useState(false);
+  const [createFormError, setCreateFormError] = useState<string | null>(null);
+  const [tokenExpiredError, setTokenExpiredError] = useState(false);
+  const [createdFormResult, setCreatedFormResult] =
+    useState<CreateGoogleFormResponse | null>(null);
+  const [driveFolders, setDriveFolders] = useState<DriveFolder[]>([]);
+  const [isLoadingFolders, setIsLoadingFolders] = useState(false);
+  const [isCreatingFolder, setIsCreatingFolder] = useState(false);
+  const [driveFolderError, setDriveFolderError] = useState<{
+    message: string;
+    needsReauth: boolean;
+    code?: string;
+    source?: "list" | "create";
+  } | null>(null);
+  const [driveBreadcrumbs, setDriveBreadcrumbs] = useState<DriveBreadcrumb[]>([
+    { id: DEFAULT_DRIVE_FOLDER_ID, name: DEFAULT_DRIVE_FOLDER_NAME },
+  ]);
+  const [driveSearchQuery, setDriveSearchQuery] = useState("");
+
+  const notify = useCallback(
+    (type: "success" | "error" | "info", title: string, message?: string) => {
+      const id = createLogId();
+      setToasts((prev) => [...prev, { id, type, title, message }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4500);
+    },
+    []
+  );
+
+  // Subscribe to Firebase Auth state
+  useEffect(() => {
+    const unsubscribe = subscribeGoogleAuth(
+      (profile, tokenAvailable) => {
+        setGoogleUser(profile);
+        setHasAccessToken(tokenAvailable);
+      },
+      () => {
+        setGoogleUser(null);
+        setHasAccessToken(false);
+      }
+    );
+    return unsubscribe;
+  }, []);
+
+  // Hydrate persisted state from IndexedDB / localStorage on mount
+  useEffect(() => {
+    let active = true;
+    loadAppState()
+      .then((loaded) => {
+        if (!active) return;
+        setAppState(loaded);
+        setGenerateForm((prev) => ({
+          ...prev,
+          subject: loaded.settings.defaultSubject || prev.subject,
+          grade: loaded.settings.defaultGrade || prev.grade,
+          educationLevel: detectEducationLevel(
+            loaded.settings.defaultGrade,
+            loaded.settings.schoolName
+          ),
+          language: loaded.settings.defaultLanguage || prev.language,
+        }));
+        setExamMeta({
+          schoolName: loaded.settings.schoolName,
+          subject: loaded.settings.defaultSubject,
+          grade: loaded.settings.defaultGrade,
+          teacherName: loaded.settings.teacherName,
+          examTitle: loaded.settings.examTitle,
+          instructions: loaded.settings.defaultInstructions,
+        });
+        setGoogleFormConfig((prev) => ({
+          ...prev,
+          title: loaded.settings.examTitle,
+          subject: loaded.settings.defaultSubject,
+          grade: loaded.settings.defaultGrade,
+          educationLevel: detectEducationLevel(
+            loaded.settings.defaultGrade,
+            loaded.settings.schoolName
+          ),
+          teacherName: loaded.settings.teacherName,
+          instructions: loaded.settings.defaultInstructions,
+        }));
+        setGoogleFormSelectedIds(loaded.workingQuestions.map((q) => q.id));
+      })
+      .finally(() => {
+        if (active) setHydrated(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist every state change once hydrated
+  useEffect(() => {
+    if (!hydrated) return;
+    void saveAppState(appState);
+  }, [appState, hydrated]);
+
+  const appendActivity = useCallback(
+    (
+      prev: PersistedAppState,
+      entry: Omit<ActivityLog, "id" | "timestamp">
+    ): ActivityLog[] => {
+      const log: ActivityLog = {
+        ...entry,
+        id: createLogId(),
+        timestamp: new Date().toISOString(),
+      };
+      return [log, ...prev.activities].slice(0, 40);
+    },
+    []
+  );
+
+  const handleBrowseDriveFolders = useCallback(
+    async (options: {
+      parentId?: string;
+      search?: string;
+      breadcrumbs?: DriveBreadcrumb[];
+    }) => {
+      const nextBreadcrumbs = options.breadcrumbs ?? driveBreadcrumbs;
+      const nextSearch =
+        options.search !== undefined ? options.search : driveSearchQuery;
+      const activeParentId =
+        options.parentId ??
+        nextBreadcrumbs[nextBreadcrumbs.length - 1]?.id ??
+        DEFAULT_DRIVE_FOLDER_ID;
+
+      setDriveBreadcrumbs(nextBreadcrumbs);
+      setDriveSearchQuery(nextSearch);
+
+      const accessToken = getCachedAccessToken();
+      if (!accessToken) {
+        setHasAccessToken(false);
+        setTokenExpiredError(true);
+        setDriveFolderError({
+          message:
+            "Sesi akses Google Drive belum aktif. Klik tombol di bawah untuk mengaktifkan izin Google Drive.",
+          needsReauth: true,
+        });
+        return;
+      }
+
+      setIsLoadingFolders(true);
+      setDriveFolderError(null);
+      try {
+        const folders = await fetchDriveFoldersViaApi(accessToken, {
+          parentId: activeParentId,
+          mode: "my-drive",
+          search: nextSearch,
+        });
+        setDriveFolders(folders);
+      } catch (err) {
+        const isApiErr = err instanceof GoogleFormApiError;
+        const isTokenExpired =
+          isApiErr &&
+          (err.status === 401 ||
+            err.code === "TOKEN_EXPIRED" ||
+            err.code === "AUTH_REQUIRED");
+        const needsReauth =
+          isTokenExpired ||
+          (isApiErr &&
+            err.code !== "DRIVE_API_DISABLED" &&
+            err.code !== "FOLDER_PERMISSION_DENIED" &&
+            (err.code === "INSUFFICIENT_SCOPE" ||
+              err.code === "PERMISSION_DENIED" ||
+              err.status === 403));
+
+        if (isTokenExpired) {
+          clearCachedAccessToken();
+          setHasAccessToken(false);
+          setTokenExpiredError(true);
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Gagal memuat daftar folder Google Drive.";
+        setDriveFolderError({
+          message: msg,
+          needsReauth,
+          code: isApiErr ? err.code : undefined,
+          source: "list",
+        });
+        notify("error", "Gagal Memuat Folder", msg);
+      } finally {
+        setIsLoadingFolders(false);
+      }
+    },
+    [driveBreadcrumbs, driveSearchQuery, notify]
+  );
+
+  const handleRefreshDriveFolders = useCallback(async () => {
+    await handleBrowseDriveFolders({});
+  }, [handleBrowseDriveFolders]);
+
+  const handleCreateDriveFolder = async (
+    folderName: string,
+    parentFolderId?: string
+  ): Promise<boolean> => {
+    const accessToken = getCachedAccessToken();
+    if (!accessToken) {
+      setHasAccessToken(false);
+      setTokenExpiredError(true);
+      const msg = "Silakan Login dengan Google terlebih dahulu.";
+      setDriveFolderError({
+        message: msg,
+        needsReauth: true,
+        code: "AUTH_REQUIRED",
+        source: "create",
+      });
+      notify("error", "Sesi Google Diperlukan", msg);
+      return false;
+    }
+
+    const activeCrumbId =
+      parentFolderId ??
+      driveBreadcrumbs[driveBreadcrumbs.length - 1]?.id ??
+      DEFAULT_DRIVE_FOLDER_ID;
+    const apiParentId =
+      activeCrumbId && activeCrumbId !== "root" && activeCrumbId !== "shared"
+        ? activeCrumbId
+        : DEFAULT_DRIVE_FOLDER_ID;
+
+    setIsCreatingFolder(true);
+    setDriveFolderError(null);
+    try {
+      const folder = await createDriveFolderViaApi(
+        accessToken,
+        folderName,
+        apiParentId
+      );
+
+      setDriveFolders((prev) =>
+        [folder, ...prev.filter((f) => f.id !== folder.id)].sort((a, b) =>
+          a.name.localeCompare(b.name, "id")
+        )
+      );
+
+      const parentLabel = driveBreadcrumbs.map((b) => b.name).join(" / ");
+      const displayPath = parentLabel
+        ? `${parentLabel} / ${folder.name}`
+        : folder.name;
+
+      setGoogleFormConfig((prev) => ({
+        ...prev,
+        targetFolderId: folder.id,
+        targetFolderName: displayPath,
+      }));
+      notify(
+        "success",
+        "Folder Drive Dibuat",
+        `Folder "${displayPath}" siap digunakan untuk menyimpan Google Form.`
+      );
+      return true;
+    } catch (err) {
+      const isApiErr = err instanceof GoogleFormApiError;
+      const isTokenExpired =
+        isApiErr &&
+        (err.status === 401 ||
+          err.code === "TOKEN_EXPIRED" ||
+          err.code === "AUTH_REQUIRED");
+      const needsReauth =
+        isTokenExpired ||
+        (isApiErr &&
+          err.code !== "DRIVE_API_DISABLED" &&
+          err.code !== "FOLDER_PERMISSION_DENIED" &&
+          (err.code === "INSUFFICIENT_SCOPE" ||
+            err.code === "PERMISSION_DENIED" ||
+            err.status === 403));
+
+      if (isTokenExpired) {
+        clearCachedAccessToken();
+        setHasAccessToken(false);
+        setTokenExpiredError(true);
+      }
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Gagal membuat folder baru di Google Drive.";
+      setDriveFolderError({
+        message: msg,
+        needsReauth,
+        code: isApiErr ? err.code : undefined,
+        source: "create",
+      });
+      notify("error", "Gagal Membuat Folder", msg);
+      return false;
+    } finally {
+      setIsCreatingFolder(false);
+    }
+  };
+
+  // Google Login & Logout handlers
+  const handleLoginGoogle = async (
+    forceConsent = false,
+    compatibleDriveOnly = false
+  ) => {
+    setIsSigningIn(true);
+    setCreateFormError(null);
+    setTokenExpiredError(false);
+    setDriveFolderError(null);
+    const initialBreadcrumbs: DriveBreadcrumb[] = [
+      { id: DEFAULT_DRIVE_FOLDER_ID, name: DEFAULT_DRIVE_FOLDER_NAME },
+    ];
+    setDriveBreadcrumbs(initialBreadcrumbs);
+    setDriveSearchQuery("");
+    try {
+      const { profile, accessToken } = await signInWithGoogle(
+        forceConsent,
+        compatibleDriveOnly
+      );
+      setGoogleUser(profile);
+      setHasAccessToken(true);
+      setGoogleFormConfig((prev) => ({
+        ...prev,
+        targetFolderId: prev.targetFolderId || DEFAULT_DRIVE_FOLDER_ID,
+        targetFolderName: prev.targetFolderName || DEFAULT_DRIVE_FOLDER_NAME,
+        teacherName:
+          prev.teacherName === DEFAULT_SETTINGS.teacherName &&
+          profile.displayName
+            ? profile.displayName
+            : prev.teacherName,
+      }));
+      notify(
+        "success",
+        "Login Google Berhasil",
+        `Masuk sebagai ${profile.email || profile.displayName}.`
+      );
+      // Preload target Google Drive folder metadata + subfolders immediately after login
+      setIsLoadingFolders(true);
+      Promise.all([
+        fetchDriveFolderInfoViaApi(accessToken, DEFAULT_DRIVE_FOLDER_ID).catch(
+          () => null
+        ),
+        fetchDriveFoldersViaApi(accessToken, {
+          parentId: DEFAULT_DRIVE_FOLDER_ID,
+          mode: "my-drive",
+        }),
+      ])
+        .then(([folderInfo, folders]) => {
+          setDriveFolders(folders);
+          setDriveFolderError(null);
+          if (folderInfo?.name) {
+            setDriveBreadcrumbs([{ id: folderInfo.id, name: folderInfo.name }]);
+            setGoogleFormConfig((prev) =>
+              prev.targetFolderId === DEFAULT_DRIVE_FOLDER_ID
+                ? { ...prev, targetFolderName: folderInfo.name }
+                : prev
+            );
+          }
+        })
+        .catch((err) => {
+          const isApiErr = err instanceof GoogleFormApiError;
+          const needsReauth =
+            isApiErr &&
+            err.code !== "DRIVE_API_DISABLED" &&
+            err.code !== "FOLDER_PERMISSION_DENIED" &&
+            (err.status === 401 ||
+              err.status === 403 ||
+              err.code === "TOKEN_EXPIRED" ||
+              err.code === "INSUFFICIENT_SCOPE" ||
+              err.code === "PERMISSION_DENIED");
+          const msg =
+            err instanceof Error
+              ? err.message
+              : "Gagal memuat daftar folder Google Drive.";
+          setDriveFolderError({
+            message: msg,
+            needsReauth,
+            code: isApiErr ? err.code : undefined,
+            source: "list",
+          });
+        })
+        .finally(() => setIsLoadingFolders(false));
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Gagal login dengan akun Google.";
+      notify("error", "Login Google Gagal", msg);
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleOpenDriveFolderByLink = useCallback(
+    async (urlOrId: string): Promise<boolean> => {
+      const folderId = extractDriveFolderId(urlOrId);
+      if (!folderId) {
+        notify(
+          "error",
+          "Link Folder Tidak Valid",
+          "Tempel tautan folder Google Drive yang valid (contoh: https://drive.google.com/drive/folders/...)."
+        );
+        return false;
+      }
+
+      const accessToken = getCachedAccessToken();
+      if (!accessToken) {
+        setHasAccessToken(false);
+        setTokenExpiredError(true);
+        setDriveFolderError({
+          message:
+            "Sesi akses Google Drive belum aktif. Klik Perbarui Izin Google Drive terlebih dahulu.",
+          needsReauth: true,
+          code: "AUTH_REQUIRED",
+          source: "list",
+        });
+        return false;
+      }
+
+      setIsLoadingFolders(true);
+      setDriveFolderError(null);
+      try {
+        const [folderInfo, subFolders] = await Promise.all([
+          fetchDriveFolderInfoViaApi(accessToken, folderId),
+          fetchDriveFoldersViaApi(accessToken, {
+            parentId: folderId,
+            mode: "my-drive",
+          }),
+        ]);
+
+        setDriveSearchQuery("");
+        setDriveBreadcrumbs([{ id: folderInfo.id, name: folderInfo.name }]);
+        setDriveFolders(subFolders);
+        setGoogleFormConfig((prev) => ({
+          ...prev,
+          targetFolderId: folderInfo.id,
+          targetFolderName: folderInfo.name,
+        }));
+        notify(
+          "success",
+          "Folder Drive Dipilih",
+          `Upload Google Form & pembuatan folder baru kini diarahkan ke "${folderInfo.name}".`
+        );
+        return true;
+      } catch (err) {
+        const isApiErr = err instanceof GoogleFormApiError;
+        const isTokenExpired =
+          isApiErr &&
+          (err.status === 401 ||
+            err.code === "TOKEN_EXPIRED" ||
+            err.code === "AUTH_REQUIRED");
+        const needsReauth =
+          isTokenExpired ||
+          (isApiErr &&
+            err.code !== "DRIVE_API_DISABLED" &&
+            err.code !== "FOLDER_PERMISSION_DENIED" &&
+            (err.code === "INSUFFICIENT_SCOPE" ||
+              err.code === "PERMISSION_DENIED" ||
+              err.status === 403));
+
+        if (isTokenExpired) {
+          clearCachedAccessToken();
+          setHasAccessToken(false);
+          setTokenExpiredError(true);
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Gagal membuka folder dari tautan Google Drive.";
+        setDriveFolderError({
+          message: msg,
+          needsReauth,
+          code: isApiErr ? err.code : undefined,
+          source: "list",
+        });
+        notify("error", "Gagal Membuka Folder", msg);
+        return false;
+      } finally {
+        setIsLoadingFolders(false);
+      }
+    },
+    [notify]
+  );
+
+  const handleLogoutGoogle = async () => {
+    try {
+      await logoutGoogle();
+      setGoogleUser(null);
+      setHasAccessToken(false);
+      setDriveFolders([]);
+      setDriveFolderError(null);
+      setDriveBreadcrumbs([
+        { id: DEFAULT_DRIVE_FOLDER_ID, name: DEFAULT_DRIVE_FOLDER_NAME },
+      ]);
+      setDriveSearchQuery("");
+      setGoogleFormConfig((prev) => ({
+        ...prev,
+        targetFolderId: DEFAULT_DRIVE_FOLDER_ID,
+        targetFolderName: DEFAULT_DRIVE_FOLDER_NAME,
+      }));
+      notify("info", "Berhasil Logout", "Sesi Google Anda telah diakhiri.");
+    } catch {
+      notify("error", "Gagal Logout");
+    }
+  };
+
+  // Generate Questions handler
+  const handleGenerateQuestions = async () => {
+    setIsGenerating(true);
+    setGenerateError(null);
+    try {
+      const items = await generateQuestionsViaApi(generateForm);
+      setGeneratedPreview(items);
+      setAppState((prev) => ({
+        ...prev,
+        stats: {
+          ...prev.stats,
+          totalGenerated: prev.stats.totalGenerated + items.length,
+        },
+        activities: appendActivity(prev, {
+          action: "generate",
+          title: `${generateForm.subject} — ${generateForm.topic}`,
+          detail: `${generateForm.grade} · ${generateForm.questionType} · ${generateForm.difficulty}`,
+          count: items.length,
+        }),
+      }));
+      notify(
+        "success",
+        "Soal Berhasil Dibuat",
+        `${items.length} butir soal siap ditinjau dan diedit.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Gagal membuat soal dengan AI.";
+      setGenerateError(msg);
+      notify("error", "Gagal Membuat Soal", msg);
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  // Import Document handler
+  const handleImportDocument = async (file: File) => {
+    setIsImporting(true);
+    setImportError(null);
+    try {
+      const payload = await importDocumentViaApi(file);
+      const summaryObj = {
+        fileName: payload.fileName,
+        summary: payload.documentSummary,
+        detectedSubject: payload.detectedSubject,
+        detectedGrade: payload.detectedGrade,
+      };
+      setAppState((prev) => ({
+        ...prev,
+        importedQuestions: payload.questions,
+        importSummary: summaryObj,
+        stats: {
+          ...prev.stats,
+          totalImportedDocs: prev.stats.totalImportedDocs + 1,
+        },
+        activities: appendActivity(prev, {
+          action: "import",
+          title: `Impor ${payload.fileName}`,
+          detail:
+            payload.detectedSubject ||
+            "Dokumen soal diekstrak untuk pemeriksaan guru",
+          count: payload.questions.length,
+        }),
+      }));
+      notify(
+        "success",
+        "Dokumen Berhasil Diekstrak",
+        `${payload.questions.length} butir soal ditemukan dalam ${payload.fileName}.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Dokumen tidak dapat dibaca atau diproses.";
+      setImportError(msg);
+      notify("error", "Import Dokumen Gagal", msg);
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  // Save array of questions into Bank Soal (upsert by id)
+  const handleSaveToBank = useCallback(
+    (items: QuestionItem[]) => {
+      if (items.length === 0) return;
+      setAppState((prev) => {
+        const map = new Map(prev.bankQuestions.map((q) => [q.id, q]));
+        for (const item of items) {
+          map.set(item.id, { ...item, updatedAt: new Date().toISOString() });
+        }
+        const merged = Array.from(map.values());
+        return {
+          ...prev,
+          bankQuestions: merged,
+          activities: appendActivity(prev, {
+            action: "save_bank",
+            title: "Menyimpan Soal ke Bank Lokal",
+            detail: `${items[0]?.subject || "Campuran"} · ${items[0]?.grade || "-"}`,
+            count: items.length,
+          }),
+        };
+      });
+      notify(
+        "success",
+        "Tersimpan di Bank Soal",
+        `${items.length} butir soal berhasil disimpan.`
+      );
+    },
+    [appendActivity, notify]
+  );
+
+  // Open questions in Preview & Editor workspace
+  const handleOpenInEditor = useCallback((items: QuestionItem[]) => {
+    const cloned = items.map((q) => ({ ...q }));
+    setAppState((prev) => ({
+      ...prev,
+      workingQuestions: cloned,
+    }));
+    setGoogleFormSelectedIds(cloned.map((q) => q.id));
+    const first = cloned[0];
+    if (first) {
+      setExamMeta((prev) => ({
+        ...prev,
+        subject:
+          first.subject && first.subject !== "Umum"
+            ? first.subject
+            : prev.subject,
+        grade:
+          first.grade && first.grade !== "Umum" ? first.grade : prev.grade,
+      }));
+      setGoogleFormConfig((prev) => {
+        const nextGrade =
+          first.grade && first.grade !== "Umum" ? first.grade : prev.grade;
+        return {
+          ...prev,
+          title:
+            first.subject && first.subject !== "Umum"
+              ? `Evaluasi ${first.subject} - ${first.topic || first.grade || ""}`.replace(/\s+-\s*$/, "")
+              : prev.title,
+          subject:
+            first.subject && first.subject !== "Umum"
+              ? first.subject
+              : prev.subject,
+          grade: nextGrade,
+          educationLevel: detectEducationLevel(nextGrade, appState.settings.schoolName),
+        };
+      });
+    }
+    setCreatedFormResult(null);
+    setActivePage("preview");
+  }, []);
+
+  // Create real Google Form via backend proxy
+  const handleSubmitCreateForm = async (selectedQuestions: QuestionItem[]) => {
+    const accessToken = getCachedAccessToken();
+    if (!accessToken) {
+      setHasAccessToken(false);
+      setTokenExpiredError(true);
+      setCreateFormError(
+        "Sesi akses Google Forms belum aktif. Silakan klik Perbarui Login Google untuk melanjutkan."
+      );
+      return;
+    }
+
+    setIsCreatingForm(true);
+    setCreateFormError(null);
+    setTokenExpiredError(false);
+    try {
+      const result = await createGoogleFormViaApi(
+        accessToken,
+        googleFormConfig,
+        selectedQuestions
+      );
+      setCreatedFormResult(result);
+
+      const historyEntry: GoogleFormHistoryItem = {
+        id: createLogId(),
+        formId: result.formId,
+        title: result.title,
+        subject: googleFormConfig.subject || "Umum",
+        grade: googleFormConfig.grade || "-",
+        teacherName: googleFormConfig.teacherName || "-",
+        questionCount: result.questionCount,
+        totalPoints: result.totalPoints,
+        editUrl: result.editUrl,
+        responderUrl: result.responderUrl,
+        driveFolderId: result.driveFolderId,
+        driveFolderName: result.driveFolderName,
+        driveFolderUrl: result.driveFolderUrl,
+        createdAt: new Date().toISOString(),
+        appliedNotes: result.appliedNotes,
+        manualSettingsNotes: result.manualSettingsNotes,
+      };
+
+      setAppState((prev) => ({
+        ...prev,
+        formHistory: [historyEntry, ...prev.formHistory],
+        stats: {
+          ...prev.stats,
+          totalGoogleForms: prev.stats.totalGoogleForms + 1,
+        },
+        activities: appendActivity(prev, {
+          action: "google_form",
+          title: result.title,
+          detail: `${googleFormConfig.subject || "-"} · ${googleFormConfig.grade || "-"} · ID: ${result.formId}`,
+          count: result.questionCount,
+        }),
+      }));
+
+      notify(
+        "success",
+        "Google Form Berhasil Dibuat",
+        `Form "${result.title}" kini aktif di akun Google Anda.`
+      );
+    } catch (err) {
+      if (
+        err instanceof GoogleFormApiError &&
+        (err.status === 401 || err.code === "TOKEN_EXPIRED" || err.code === "AUTH_REQUIRED")
+      ) {
+        clearCachedAccessToken();
+        setHasAccessToken(false);
+        setTokenExpiredError(true);
+      }
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Gagal membuat Google Form melalui API.";
+      setCreateFormError(msg);
+      notify("error", "Pembuatan Google Form Gagal", msg);
+    } finally {
+      setIsCreatingForm(false);
+    }
+  };
+
+  const handleUpdateImportedQuestion = (updated: QuestionItem) => {
+    setAppState((prev) => ({
+      ...prev,
+      importedQuestions: prev.importedQuestions.map((q) =>
+        q.id === updated.id ? updated : q
+      ),
+    }));
+  };
+
+  const handleRemoveImportedQuestion = (id: string) => {
+    setAppState((prev) => ({
+      ...prev,
+      importedQuestions: prev.importedQuestions.filter((q) => q.id !== id),
+    }));
+  };
+
+  const handleClearImported = () => {
+    setAppState((prev) => ({
+      ...prev,
+      importedQuestions: [],
+      importSummary: null,
+    }));
+  };
+
+  const handleUpdateBankQuestion = (updated: QuestionItem) => {
+    setAppState((prev) => ({
+      ...prev,
+      bankQuestions: prev.bankQuestions.map((q) =>
+        q.id === updated.id ? updated : q
+      ),
+    }));
+  };
+
+  const handleDeleteBankQuestions = (ids: string[]) => {
+    const idSet = new Set(ids);
+    setAppState((prev) => ({
+      ...prev,
+      bankQuestions: prev.bankQuestions.filter((q) => !idSet.has(q.id)),
+    }));
+    notify(
+      "info",
+      "Soal Dihapus",
+      `${ids.length} butir soal telah dihapus dari Bank Soal.`
+    );
+  };
+
+  const handleImportBankJson = (items: QuestionItem[]) => {
+    setAppState((prev) => ({
+      ...prev,
+      bankQuestions: [...items, ...prev.bankQuestions],
+      activities: appendActivity(prev, {
+        action: "import",
+        title: "Impor Cadangan JSON Bank Soal",
+        detail: "Data bank soal dipulihkan ke penyimpanan lokal",
+        count: items.length,
+      }),
+    }));
+  };
+
+  const handleSaveSettings = (next: AppSettings) => {
+    setAppState((prev) => ({
+      ...prev,
+      settings: next,
+    }));
+    setExamMeta((prev) => ({
+      ...prev,
+      schoolName: next.schoolName,
+      teacherName: next.teacherName,
+      examTitle: next.examTitle,
+      instructions: next.defaultInstructions,
+    }));
+    setGoogleFormConfig((prev) => ({
+      ...prev,
+      teacherName: next.teacherName,
+      instructions: next.defaultInstructions,
+    }));
+  };
+
+  const handleResetAllData = async () => {
+    await clearAllAppState();
+    setAppState(INITIAL_STATE);
+    setGeneratedPreview([]);
+    setGoogleFormSelectedIds([]);
+    setCreatedFormResult(null);
+    setExamMeta({
+      schoolName: DEFAULT_SETTINGS.schoolName,
+      subject: DEFAULT_SETTINGS.defaultSubject,
+      grade: DEFAULT_SETTINGS.defaultGrade,
+      teacherName: DEFAULT_SETTINGS.teacherName,
+      examTitle: DEFAULT_SETTINGS.examTitle,
+      instructions: DEFAULT_SETTINGS.defaultInstructions,
+    });
+    notify(
+      "info",
+      "Data Lokal Direset",
+      "Seluruh bank soal, draf, dan riwayat telah dibersihkan."
+    );
+  };
+
+  if (!hydrated) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+        <div className="flex items-center gap-3 text-sm font-medium text-slate-600">
+          <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
+          <span>Memuat ruang kerja AI Question Generator...</span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen bg-slate-50 text-slate-900">
+      <Sidebar
+        activePage={activePage}
+        onNavigate={setActivePage}
+        bankCount={appState.bankQuestions.length}
+        draftCount={appState.workingQuestions.length}
+        formHistoryCount={appState.formHistory.length}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+      />
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <TopBar
+          activePage={activePage}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onQuickCreate={() => setActivePage("generate")}
+          googleUser={googleUser}
+          hasAccessToken={hasAccessToken}
+          isSigningIn={isSigningIn}
+          onLoginGoogle={(force) => void handleLoginGoogle(force)}
+          onLogoutGoogle={() => void handleLogoutGoogle()}
+        />
+
+        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 lg:p-8">
+          {activePage === "dashboard" && (
+            <DashboardView
+              stats={appState.stats}
+              bankQuestions={appState.bankQuestions}
+              workingQuestions={appState.workingQuestions}
+              formHistory={appState.formHistory}
+              activities={appState.activities}
+              googleUser={googleUser}
+              hasAccessToken={hasAccessToken}
+              isSigningIn={isSigningIn}
+              onLoginGoogle={(force) => void handleLoginGoogle(force)}
+              onLogoutGoogle={() => void handleLogoutGoogle()}
+              onNavigate={setActivePage}
+            />
+          )}
+
+          {activePage === "generate" && (
+            <GenerateView
+              formValues={generateForm}
+              onChangeForm={setGenerateForm}
+              generatedPreview={generatedPreview}
+              isGenerating={isGenerating}
+              errorMsg={generateError}
+              onSubmitGenerate={handleGenerateQuestions}
+              onSaveToBank={handleSaveToBank}
+              onOpenInEditor={handleOpenInEditor}
+            />
+          )}
+
+          {activePage === "import" && (
+            <ImportView
+              importedQuestions={appState.importedQuestions}
+              importSummary={appState.importSummary}
+              isImporting={isImporting}
+              errorMsg={importError}
+              onUploadFile={handleImportDocument}
+              onUpdateImportedQuestion={handleUpdateImportedQuestion}
+              onRemoveImportedQuestion={handleRemoveImportedQuestion}
+              onClearImported={handleClearImported}
+              onSaveToBank={handleSaveToBank}
+              onOpenInEditor={handleOpenInEditor}
+            />
+          )}
+
+          {activePage === "bank" && (
+            <BankView
+              bankQuestions={appState.bankQuestions}
+              onUpdateBankQuestion={handleUpdateBankQuestion}
+              onDeleteBankQuestions={handleDeleteBankQuestions}
+              onImportBankJson={handleImportBankJson}
+              onCreateExamPacket={handleOpenInEditor}
+              onNavigateGenerate={() => setActivePage("generate")}
+              onNotify={notify}
+            />
+          )}
+
+          {activePage === "preview" && (
+            <PreviewEditorView
+              questions={appState.workingQuestions}
+              examMeta={examMeta}
+              onChangeExamMeta={setExamMeta}
+              onChangeQuestions={(next) => {
+                setAppState((prev) => ({ ...prev, workingQuestions: next }));
+                setGoogleFormSelectedIds((prevIds) => {
+                  const existingSet = new Set(prevIds);
+                  const nextIds = next.map((q) => q.id);
+                  const added = nextIds.filter((id) => !existingSet.has(id));
+                  return [
+                    ...prevIds.filter((id) => nextIds.includes(id)),
+                    ...added,
+                  ];
+                });
+              }}
+              onSaveAllToBank={handleSaveToBank}
+              onGoToGoogleForm={() => {
+                setCreatedFormResult(null);
+                setGoogleFormConfig((prev) => {
+                  const nextGrade = examMeta.grade || prev.grade;
+                  return {
+                    ...prev,
+                    subject: examMeta.subject || prev.subject,
+                    grade: nextGrade,
+                    educationLevel:
+                      prev.educationLevel ||
+                      detectEducationLevel(nextGrade, examMeta.schoolName),
+                    teacherName: examMeta.teacherName || prev.teacherName,
+                    instructions: examMeta.instructions || prev.instructions,
+                  };
+                });
+                if (googleFormSelectedIds.length === 0) {
+                  setGoogleFormSelectedIds(
+                    appState.workingQuestions.map((q) => q.id)
+                  );
+                }
+                setActivePage("google-form");
+              }}
+              onRecordExport={(format, count) =>
+                setAppState((prev) => ({
+                  ...prev,
+                  activities: appendActivity(prev, {
+                    action: "export",
+                    title: `Ekspor Lembar Ujian (${format})`,
+                    detail: `${examMeta.subject || "-"} · ${examMeta.grade || "-"}`,
+                    count,
+                  }),
+                }))
+              }
+              onRecordAnalyze={() =>
+                setAppState((prev) => ({
+                  ...prev,
+                  activities: appendActivity(prev, {
+                    action: "analyze",
+                    title: "Analisis & Perbaikan Soal AI",
+                    detail: `${examMeta.subject || "Lembar Kerja"}`,
+                    count: 1,
+                  }),
+                }))
+              }
+              onNotify={notify}
+            />
+          )}
+
+          {activePage === "google-form" && (
+            <GoogleFormView
+              googleUser={googleUser}
+              hasAccessToken={hasAccessToken}
+              isSigningIn={isSigningIn}
+              onLoginGoogle={handleLoginGoogle}
+              onLogoutGoogle={handleLogoutGoogle}
+              workingQuestions={appState.workingQuestions}
+              onChangeWorkingQuestions={(next) =>
+                setAppState((prev) => ({
+                  ...prev,
+                  workingQuestions: next,
+                }))
+              }
+              bankQuestions={appState.bankQuestions}
+              formConfig={googleFormConfig}
+              onChangeFormConfig={setGoogleFormConfig}
+              selectedIds={googleFormSelectedIds}
+              onChangeSelectedIds={setGoogleFormSelectedIds}
+              isCreating={isCreatingForm}
+              createError={createFormError}
+              tokenExpiredError={tokenExpiredError}
+              createdResult={createdFormResult}
+              onSubmitCreateForm={handleSubmitCreateForm}
+              onResetResult={() => setCreatedFormResult(null)}
+              driveFolders={driveFolders}
+              isLoadingFolders={isLoadingFolders}
+              isCreatingFolder={isCreatingFolder}
+              driveFolderError={driveFolderError}
+              driveBreadcrumbs={driveBreadcrumbs}
+              driveSearchQuery={driveSearchQuery}
+              onBrowseDriveFolders={handleBrowseDriveFolders}
+              onRefreshDriveFolders={handleRefreshDriveFolders}
+              onCreateDriveFolder={handleCreateDriveFolder}
+              onOpenDriveFolderByLink={handleOpenDriveFolderByLink}
+              onLoadFromBank={() => {
+                const cloned = appState.bankQuestions.map((q) => ({ ...q }));
+                setAppState((prev) => ({
+                  ...prev,
+                  workingQuestions: cloned,
+                }));
+                setGoogleFormSelectedIds(cloned.map((q) => q.id));
+                notify(
+                  "info",
+                  "Bank Soal Dimuat",
+                  `${cloned.length} soal dari Bank Soal siap dipilih.`
+                );
+              }}
+              onGoToEditor={() => setActivePage("preview")}
+              onGoToGenerate={() => setActivePage("generate")}
+              onNotify={notify}
+            />
+          )}
+
+          {activePage === "history" && (
+            <FormHistoryView
+              history={appState.formHistory}
+              onDeleteHistoryItem={(id) => {
+                setAppState((prev) => ({
+                  ...prev,
+                  formHistory: prev.formHistory.filter((h) => h.id !== id),
+                }));
+                notify("info", "Catatan Riwayat Dihapus");
+              }}
+              onCreateNewForm={() => {
+                setCreatedFormResult(null);
+                setActivePage("google-form");
+              }}
+              onNotify={notify}
+            />
+          )}
+
+          {activePage === "settings" && (
+            <SettingsView
+              settings={appState.settings}
+              bankQuestions={appState.bankQuestions}
+              onSaveSettings={handleSaveSettings}
+              onResetAllData={handleResetAllData}
+              onNotify={notify}
+            />
+          )}
+        </main>
+      </div>
+
+      <ToastContainer
+        toasts={toasts}
+        onDismiss={(id) =>
+          setToasts((prev) => prev.filter((toast) => toast.id !== id))
+        }
+      />
+    </div>
+  );
+}

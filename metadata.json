@@ -1,0 +1,6 @@
+{
+  "name": "AI Question Generator",
+  "description": "Aplikasi web profesional bagi guru untuk membuat soal otomatis, mengimpor dokumen PDF/DOC/DOCX, menganalisis kualitas soal, mengelola bank soal lokal, dan mengekspor lembar ujian.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
