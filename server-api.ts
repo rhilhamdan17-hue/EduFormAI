@@ -741,6 +741,7 @@ ATURAN KETAT (WAJIB DIPATUHI):
           autoNumberQuestions?: boolean;
           autoLabelOptions?: boolean;
           shuffleQuestionsOnCreate?: boolean;
+          includeIdentitySection?: boolean;
           wantLimitOneResponse?: boolean;
           wantShuffleQuestions?: boolean;
           wantReleaseScoreImmediately?: boolean;
@@ -861,6 +862,9 @@ ATURAN KETAT (WAJIB DIPATUHI):
       }
       const safeFormId = encodeURIComponent(formId);
 
+      const includeIdentitySection = config.includeIdentitySection !== false;
+      const isQuiz = config.isQuiz !== false;
+
       const descParts: string[] = [];
       if (config.description?.trim()) {
         descParts.push(config.description.trim());
@@ -874,12 +878,14 @@ ATURAN KETAT (WAJIB DIPATUHI):
       if (metaLines.length > 0) {
         descParts.push(metaLines.join(" | "));
       }
-      if (config.instructions?.trim()) {
+      if (includeIdentitySection) {
+        descParts.push(
+          "Bagian 1 (Identitas Siswa): Silakan isi Nama Lengkap, Kelas, dan Tanggal terlebih dahulu sebelum masuk ke soal kuis."
+        );
+      } else if (config.instructions?.trim()) {
         descParts.push(`Petunjuk Pengerjaan:\n${config.instructions.trim()}`);
       }
       const fullDescription = descParts.join("\n\n");
-
-      const isQuiz = config.isQuiz !== false;
       const requestedEmail =
         config.wantLimitOneResponse &&
         (!config.emailCollection || config.emailCollection === "DO_NOT_COLLECT")
@@ -1094,7 +1100,90 @@ ATURAN KETAT (WAJIB DIPATUHI):
       const paddedOptionQuestions: number[] = [];
       const trimmedOptionQuestions: number[] = [];
 
-      const itemRequests = orderedQuestions.map((q, index) => {
+      const identitySectionRequests: Array<Record<string, unknown>> = [];
+      if (includeIdentitySection) {
+        const sectionTwoDescParts: string[] = [];
+        if (config.instructions?.trim()) {
+          sectionTwoDescParts.push(
+            `Petunjuk Pengerjaan:\n${config.instructions.trim()}`
+          );
+        }
+        if (isQuiz) {
+          sectionTwoDescParts.push(
+            "Jawablah seluruh pertanyaan berikut dengan cermat. Setiap soal memiliki poin penilaian."
+          );
+        }
+        const sectionTwoDescription = sectionTwoDescParts.join("\n\n");
+
+        // Halaman 1: Identitas Siswa (tanpa grading / tanpa score)
+        identitySectionRequests.push(
+          {
+            createItem: {
+              item: {
+                title: "Nama Lengkap",
+                questionItem: {
+                  question: {
+                    required: true,
+                    textQuestion: { paragraph: false },
+                  },
+                },
+              },
+              location: { index: 0 },
+            },
+          },
+          {
+            createItem: {
+              item: {
+                title: "Kelas",
+                ...(config.grade?.trim()
+                  ? { description: `Contoh: ${config.grade.trim()}` }
+                  : {}),
+                questionItem: {
+                  question: {
+                    required: true,
+                    textQuestion: { paragraph: false },
+                  },
+                },
+              },
+              location: { index: 1 },
+            },
+          },
+          {
+            createItem: {
+              item: {
+                title: "Tanggal",
+                questionItem: {
+                  question: {
+                    required: true,
+                    dateQuestion: {
+                      includeYear: true,
+                      includeTime: false,
+                    },
+                  },
+                },
+              },
+              location: { index: 2 },
+            },
+          },
+          // Halaman 2: Pemisah halaman menuju Bagian Soal Kuis
+          {
+            createItem: {
+              item: {
+                title: isQuiz ? "Bagian 2: Soal Kuis" : "Bagian 2: Daftar Soal",
+                ...(sectionTwoDescription
+                  ? { description: sectionTwoDescription }
+                  : {}),
+                pageBreakItem: {},
+              },
+              location: { index: 3 },
+            },
+          }
+        );
+      }
+
+      const itemOffset = identitySectionRequests.length;
+
+      const questionItemRequests = orderedQuestions.map((q, index) => {
         const rawStem = (q.stem ?? "").trim();
         const stemLines = rawStem
           .split(/\r?\n/)
@@ -1270,10 +1359,12 @@ ATURAN KETAT (WAJIB DIPATUHI):
         return {
           createItem: {
             item,
-            location: { index },
+            location: { index: itemOffset + index },
           },
         };
       });
+
+      const itemRequests = [...identitySectionRequests, ...questionItemRequests];
 
       await googleFetch(
         `https://forms.googleapis.com/v1/forms/${safeFormId}:batchUpdate`,
@@ -1283,6 +1374,11 @@ ATURAN KETAT (WAJIB DIPATUHI):
         }
       );
 
+      if (includeIdentitySection) {
+        appliedNotes.push(
+          "Halaman 1 disiapkan khusus untuk Identitas (Nama Lengkap, Kelas, dan Tanggal) tanpa skor/poin, lalu Halaman 2 berisi soal kuis."
+        );
+      }
       if (isQuiz) {
         appliedNotes.push(
           `Mode Kuis (Quiz) diaktifkan dengan total bobot ${totalPoints} poin diterapkan langsung ke setiap soal.`

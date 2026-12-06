@@ -221,6 +221,7 @@ export default function App() {
     autoNumberQuestions: true,
     autoLabelOptions: true,
     shuffleQuestionsOnCreate: true,
+    includeIdentitySection: true,
     targetFolderId: DEFAULT_DRIVE_FOLDER_ID,
     targetFolderName: DEFAULT_DRIVE_FOLDER_NAME,
     wantLimitOneResponse: true,

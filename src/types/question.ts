@@ -111,6 +111,7 @@ export interface GoogleFormConfig {
   autoNumberQuestions?: boolean;
   autoLabelOptions?: boolean;
   shuffleQuestionsOnCreate?: boolean;
+  includeIdentitySection?: boolean;
   targetFolderId?: string;
   targetFolderName?: string;
   // Settings requested by teachers that Google Forms API v1 does not expose programmatically:

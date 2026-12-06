@@ -173,6 +173,7 @@ export function GoogleFormView({
   const autoLabelOptions = formConfig.autoLabelOptions !== false;
   const shuffleQuestionsOnCreate =
     formConfig.shuffleQuestionsOnCreate !== false;
+  const includeIdentitySection = formConfig.includeIdentitySection !== false;
 
   const optionMismatchCount = useMemo(
     () =>
@@ -1510,6 +1511,30 @@ export function GoogleFormView({
               <p className="text-xs font-bold text-slate-800">
                 Pengaturan Otomatis via Google Forms API
               </p>
+
+              <div>
+                <label className="flex cursor-pointer items-center gap-2.5 text-sm text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={includeIdentitySection}
+                    onChange={(e) =>
+                      onChangeFormConfig({
+                        ...formConfig,
+                        includeIdentitySection: e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>
+                    Pisahkan Halaman 1 (Identitas tanpa skor) &amp; Halaman 2
+                    (Quiz berskor)
+                  </span>
+                </label>
+                <p className="mt-0.5 pl-6 text-[11px] text-slate-500">
+                  Halaman 1 berisi Nama Lengkap, Kelas, dan Tanggal (0 poin /
+                  tanpa skor), lalu Halaman 2 baru berisi soal kuis dengan poin.
+                </p>
+              </div>
 
               <label className="flex cursor-pointer items-center gap-2.5 text-sm text-slate-800">
                 <input
