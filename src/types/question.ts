@@ -162,7 +162,9 @@ export interface GoogleUserProfile {
 }
 
 export type InviteStatus = "active" | "revoked";
+export type InviteDurationDays = 0 | 3 | 7 | 14 | 30;
 export type ShareDriveMode = "terpilih" | "sendiri";
+export type ShareBlockReason = "not-invited" | "revoked" | "expired" | null;
 
 export interface ShareSettingsConfig {
   customBaseUrl: string;
@@ -181,6 +183,8 @@ export interface SharedInviteItem {
   customCode: string;
   customLink: string;
   status: InviteStatus;
+  durationDays: number;
+  expiresAt: string | null;
   invitedByUid: string;
   invitedByEmail: string;
   createdAt: string | null;
@@ -196,6 +200,7 @@ export interface UserShareAccessState {
   invite: SharedInviteItem | null;
   settings: ShareSettingsConfig;
   matchedUrlCode: string;
+  blockReason?: ShareBlockReason;
   error: string | null;
 }
 

@@ -54,6 +54,7 @@ import { GoogleSignInButton } from "./GoogleSignInButton";
 interface GoogleFormViewProps {
   driveVariant: ShareDriveMode;
   driveBrowseMode: DriveBrowseMode;
+  showSelectedFolderMenu?: boolean;
   onSwitchDriveVariant?: (variant: ShareDriveMode) => void;
   googleUser: GoogleUserProfile | null;
   hasAccessToken: boolean;
@@ -112,6 +113,7 @@ interface GoogleFormViewProps {
 export function GoogleFormView({
   driveVariant,
   driveBrowseMode,
+  showSelectedFolderMenu = true,
   onSwitchDriveVariant,
   googleUser,
   hasAccessToken,
@@ -591,7 +593,8 @@ export function GoogleFormView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {onSwitchDriveVariant && (
+            {onSwitchDriveVariant &&
+              (driveVariant === "terpilih" || showSelectedFolderMenu) && (
               <button
                 type="button"
                 onClick={() =>

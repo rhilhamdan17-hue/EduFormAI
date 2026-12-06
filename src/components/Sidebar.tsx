@@ -21,6 +21,7 @@ interface SidebarProps {
   bankCount: number;
   draftCount: number;
   formHistoryCount: number;
+  showSelectedFolderMenu?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -52,9 +53,14 @@ export function Sidebar({
   bankCount,
   draftCount,
   formHistoryCount,
+  showSelectedFolderMenu = true,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
+  const visibleNavItems = showSelectedFolderMenu
+    ? NAV_ITEMS
+    : NAV_ITEMS.filter((item) => item.id !== "google-form");
+
   const handleSelect = (page: NavPage) => {
     onNavigate(page);
     onCloseMobile();
@@ -91,7 +97,7 @@ export function Sidebar({
       </div>
 
       <nav className="flex-1 space-y-1 px-3 py-4" aria-label="Navigasi utama">
-        {NAV_ITEMS.map((item) => {
+        {visibleNavItems.map((item) => {
           const Icon = item.icon;
           const isActive = activePage === item.id;
           const count =

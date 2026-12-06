@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -15,7 +16,9 @@ import {
 } from "firebase/firestore";
 import { auth, db } from "./firebaseAuth";
 import type {
+  InviteDurationDays,
   InviteStatus,
+  ShareBlockReason,
   ShareDriveMode,
   ShareSettingsConfig,
   SharedInviteItem,
@@ -24,12 +27,24 @@ import type {
 
 export const ADMIN_EMAIL = "radenmuksit79@guru.smk.belajar.id";
 
+export const INVITE_PACKAGE_OPTIONS: Array<{
+  days: InviteDurationDays;
+  label: string;
+  shortLabel: string;
+}> = [
+  { days: 3, label: "Paket 3 Hari", shortLabel: "3 Hari" },
+  { days: 7, label: "Paket 7 Hari", shortLabel: "7 Hari" },
+  { days: 14, label: "Paket 14 Hari", shortLabel: "14 Hari" },
+  { days: 30, label: "Paket 30 Hari", shortLabel: "30 Hari" },
+  { days: 0, label: "Tanpa Batas Waktu", shortLabel: "Tanpa Batas" },
+];
+
 export const DEFAULT_SHARE_SETTINGS: ShareSettingsConfig = {
   customBaseUrl: "",
   defaultSlug: "undangan-guru",
   welcomeMessage:
     "Selamat datang di AI Question Generator. Gunakan akun Google Anda yang sudah didaftarkan untuk membuat soal dan Google Form otomatis.",
-  requireInvite: false,
+  requireInvite: true,
   updatedAt: null,
 };
 
@@ -257,6 +272,68 @@ function timestampToIso(value: unknown): string | null {
   return null;
 }
 
+export function normalizeDurationDays(raw: unknown): number {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(3650, Math.round(n));
+}
+
+export function computeExpiresAtDate(
+  durationDays: number,
+  fromMs = Date.now()
+): Date | null {
+  const days = normalizeDurationDays(durationDays);
+  if (days <= 0) return null;
+  return new Date(fromMs + days * 24 * 60 * 60 * 1000);
+}
+
+export function isInviteExpired(
+  invite: Pick<SharedInviteItem, "expiresAt"> | null | undefined,
+  nowMs = Date.now()
+): boolean {
+  if (!invite?.expiresAt) return false;
+  const ms = new Date(invite.expiresAt).getTime();
+  if (!Number.isFinite(ms)) return false;
+  return ms <= nowMs;
+}
+
+export function getInvitePackageLabel(durationDays: number): string {
+  const days = normalizeDurationDays(durationDays);
+  if (days <= 0) return "Tanpa Batas Waktu";
+  return `Paket ${days} Hari`;
+}
+
+export function formatInviteExpiryDate(iso: string | null | undefined): string {
+  if (!iso) return "Tanpa batas";
+  try {
+    return new Intl.DateTimeFormat("id-ID", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(iso));
+  } catch {
+    return "-";
+  }
+}
+
+export function formatInviteRemaining(
+  invite: Pick<SharedInviteItem, "durationDays" | "expiresAt" | "status">,
+  nowMs = Date.now()
+): string {
+  if (invite.status === "revoked") return "Dinonaktifkan";
+  if (!invite.expiresAt) return "Aktif tanpa batas";
+  const diffMs = new Date(invite.expiresAt).getTime() - nowMs;
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return "Kedaluwarsa";
+  const totalHours = Math.ceil(diffMs / (60 * 60 * 1000));
+  if (totalHours < 24) {
+    return `Sisa ${totalHours} jam`;
+  }
+  const daysLeft = Math.ceil(diffMs / (24 * 60 * 60 * 1000));
+  return `Sisa ${daysLeft} hari`;
+}
+
 function mapSharedInviteDoc(
   id: string,
   data: Record<string, unknown>
@@ -269,6 +346,8 @@ function mapSharedInviteDoc(
     customCode: String(data.customCode || "undangan-guru"),
     customLink: String(data.customLink || ""),
     status: data.status === "revoked" ? "revoked" : "active",
+    durationDays: normalizeDurationDays(data.durationDays),
+    expiresAt: timestampToIso(data.expiresAt),
     invitedByUid: String(data.invitedByUid || ""),
     invitedByEmail: String(data.invitedByEmail || ""),
     createdAt: timestampToIso(data.createdAt),
@@ -400,6 +479,7 @@ export async function createSharedInvite(input: {
   customCode: string;
   customBaseUrl: string;
   driveMode?: ShareDriveMode;
+  durationDays?: number;
 }): Promise<SharedInviteItem> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified || !user.email) {
@@ -417,8 +497,13 @@ export async function createSharedInvite(input: {
   const customLink = buildCustomShareLink(
     input.customBaseUrl,
     customCode,
-    input.driveMode || "terpilih"
+    input.driveMode || "sendiri"
   );
+  const durationDays =
+    input.durationDays === undefined
+      ? 7
+      : normalizeDurationDays(input.durationDays);
+  const expiresDate = computeExpiresAtDate(durationDays);
   const inviteId = createSafeInviteId();
   const path = `sharedInvites/${inviteId}`;
 
@@ -431,6 +516,8 @@ export async function createSharedInvite(input: {
       customCode,
       customLink,
       status: "active",
+      durationDays,
+      expiresAt: expiresDate ? Timestamp.fromDate(expiresDate) : null,
       invitedByUid: user.uid,
       invitedByEmail: normalizeEmail(user.email),
       createdAt: serverTimestamp(),
@@ -445,6 +532,8 @@ export async function createSharedInvite(input: {
       customCode,
       customLink,
       status: "active",
+      durationDays,
+      expiresAt: expiresDate ? expiresDate.toISOString() : null,
       invitedByUid: user.uid,
       invitedByEmail: normalizeEmail(user.email),
       createdAt: nowIso,
@@ -466,6 +555,9 @@ export async function updateSharedInvite(
     customBaseUrl: string;
     driveMode?: ShareDriveMode;
     status: InviteStatus;
+    durationDays?: number;
+    existingExpiresAt?: string | null;
+    resetExpiryFromNow?: boolean;
   }
 ): Promise<SharedInviteItem> {
   const user = auth.currentUser;
@@ -484,9 +576,29 @@ export async function updateSharedInvite(
   const customLink = buildCustomShareLink(
     input.customBaseUrl,
     customCode,
-    input.driveMode || "terpilih"
+    input.driveMode || "sendiri"
   );
   const status: InviteStatus = input.status === "revoked" ? "revoked" : "active";
+  const durationDays = normalizeDurationDays(input.durationDays ?? 0);
+
+  let nextExpiresDate: Date | null = null;
+  if (durationDays > 0) {
+    const existingMs = input.existingExpiresAt
+      ? new Date(input.existingExpiresAt).getTime()
+      : NaN;
+    const hasValidExisting =
+      Number.isFinite(existingMs) && existingMs > Date.now();
+    if (!input.resetExpiryFromNow && hasValidExisting) {
+      nextExpiresDate = new Date(existingMs);
+    } else if (status === "active" || input.resetExpiryFromNow) {
+      nextExpiresDate = computeExpiresAtDate(durationDays);
+    } else if (Number.isFinite(existingMs)) {
+      nextExpiresDate = new Date(existingMs);
+    } else {
+      nextExpiresDate = computeExpiresAtDate(durationDays);
+    }
+  }
+
   const path = `sharedInvites/${inviteId}`;
 
   try {
@@ -497,6 +609,8 @@ export async function updateSharedInvite(
       customCode,
       customLink,
       status,
+      durationDays,
+      expiresAt: nextExpiresDate ? Timestamp.fromDate(nextExpiresDate) : null,
       updatedAt: serverTimestamp(),
     });
     return {
@@ -507,6 +621,8 @@ export async function updateSharedInvite(
       customCode,
       customLink,
       status,
+      durationDays,
+      expiresAt: nextExpiresDate ? nextExpiresDate.toISOString() : null,
       invitedByUid: user.uid,
       invitedByEmail: normalizeEmail(user.email || ADMIN_EMAIL),
       createdAt: null,
@@ -530,6 +646,68 @@ export async function deleteSharedInvite(inviteId: string): Promise<void> {
   }
 }
 
+export function evaluateInviteAccess(params: {
+  isAdmin: boolean;
+  settings: ShareSettingsConfig;
+  invites: SharedInviteItem[];
+  matchedUrlCode: string;
+}): Omit<UserShareAccessState, "checking" | "error"> {
+  const { isAdmin, settings, invites, matchedUrlCode } = params;
+
+  const activeValidInvite = invites.find(
+    (inv) => inv.status === "active" && !isInviteExpired(inv)
+  );
+  const expiredActiveInvite = invites.find(
+    (inv) => inv.status === "active" && isInviteExpired(inv)
+  );
+  const revokedInvite = invites.find((inv) => inv.status === "revoked");
+  const matchedInvite =
+    activeValidInvite || expiredActiveInvite || revokedInvite || null;
+
+  if (isAdmin) {
+    return {
+      isAdmin: true,
+      hasAccess: true,
+      requireInvite: settings.requireInvite,
+      invite: matchedInvite,
+      settings,
+      matchedUrlCode,
+      blockReason: null,
+    };
+  }
+
+  let blockReason: ShareBlockReason = null;
+  let hasAccess = false;
+
+  if (activeValidInvite) {
+    hasAccess = true;
+    blockReason = null;
+  } else if (expiredActiveInvite) {
+    hasAccess = false;
+    blockReason = "expired";
+  } else if (revokedInvite) {
+    hasAccess = false;
+    blockReason = "revoked";
+  } else {
+    const enforceInvite =
+      settings.requireInvite ||
+      Boolean(matchedUrlCode) ||
+      readUrlDriveMode() === "sendiri";
+    hasAccess = !enforceInvite;
+    blockReason = enforceInvite ? "not-invited" : null;
+  }
+
+  return {
+    isAdmin: false,
+    hasAccess,
+    requireInvite: settings.requireInvite,
+    invite: matchedInvite,
+    settings,
+    matchedUrlCode,
+    blockReason,
+  };
+}
+
 export async function verifyUserInviteAccess(
   matchedUrlCode: string
 ): Promise<UserShareAccessState> {
@@ -538,11 +716,12 @@ export async function verifyUserInviteAccess(
     return {
       checking: false,
       isAdmin: false,
-      hasAccess: true,
-      requireInvite: false,
+      hasAccess: false,
+      requireInvite: true,
       invite: null,
       settings: DEFAULT_SHARE_SETTINGS,
       matchedUrlCode,
+      blockReason: null,
       error: null,
     };
   }
@@ -553,7 +732,7 @@ export async function verifyUserInviteAccess(
     loadShareSettings(),
   ]);
 
-  let matchedInvite: SharedInviteItem | null = null;
+  let invites: SharedInviteItem[] = [];
   const path = "sharedInvites";
   try {
     const q = query(
@@ -562,29 +741,34 @@ export async function verifyUserInviteAccess(
       limit(10)
     );
     const snap = await getDocs(q);
-    const invites = snap.docs.map((d) =>
+    invites = snap.docs.map((d) =>
       mapSharedInviteDoc(d.id, d.data() as Record<string, unknown>)
     );
-    matchedInvite =
-      invites.find((inv) => inv.status === "active") || invites[0] || null;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
 
-  // Record acceptedAt timestamp once when an active invited teacher accesses the app
+  const evaluated = evaluateInviteAccess({
+    isAdmin,
+    settings,
+    invites,
+    matchedUrlCode,
+  });
+
+  // Record acceptedAt timestamp once when an active non-expired invited teacher accesses the app
   if (
-    matchedInvite &&
-    matchedInvite.status === "active" &&
+    evaluated.invite &&
+    evaluated.hasAccess &&
     !isAdmin &&
-    !matchedInvite.acceptedAt
+    !evaluated.invite.acceptedAt
   ) {
     try {
-      await updateDoc(doc(db, "sharedInvites", matchedInvite.id), {
+      await updateDoc(doc(db, "sharedInvites", evaluated.invite.id), {
         acceptedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      matchedInvite = {
-        ...matchedInvite,
+      evaluated.invite = {
+        ...evaluated.invite,
         acceptedAt: new Date().toISOString(),
       };
     } catch (claimErr) {
@@ -592,17 +776,54 @@ export async function verifyUserInviteAccess(
     }
   }
 
-  const hasActiveInvite = Boolean(matchedInvite && matchedInvite.status === "active");
-  const hasAccess = isAdmin || !settings.requireInvite || hasActiveInvite;
-
   return {
     checking: false,
-    isAdmin,
-    hasAccess,
-    requireInvite: settings.requireInvite,
-    invite: matchedInvite,
-    settings,
-    matchedUrlCode,
+    ...evaluated,
     error: null,
   };
+}
+
+export function subscribeUserInviteAccess(params: {
+  email: string;
+  isAdmin: boolean;
+  settings: ShareSettingsConfig;
+  matchedUrlCode: string;
+  onUpdate: (state: UserShareAccessState) => void;
+  onError?: (err: Error) => void;
+}): () => void {
+  const normalizedEmail = normalizeEmail(params.email);
+  const q = query(
+    collection(db, "sharedInvites"),
+    where("recipientEmail", "==", normalizedEmail),
+    limit(10)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const invites = snap.docs.map((d) =>
+        mapSharedInviteDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      const evaluated = evaluateInviteAccess({
+        isAdmin: params.isAdmin,
+        settings: params.settings,
+        invites,
+        matchedUrlCode: params.matchedUrlCode,
+      });
+      params.onUpdate({
+        checking: false,
+        ...evaluated,
+        error: null,
+      });
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, "sharedInvites");
+      } catch (wrapped) {
+        params.onError?.(
+          wrapped instanceof Error ? wrapped : new Error(String(wrapped))
+        );
+      }
+    }
+  );
 }

@@ -111,6 +111,15 @@
           "type": "string",
           "enum": ["active", "revoked"]
         },
+        "durationDays": {
+          "type": "integer",
+          "description": "Access package duration in days (e.g. 3, 7, 14, 30, or 0 for unlimited)."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Expiration timestamp when the invite package ends (null for unlimited)."
+        },
         "invitedByUid": {
           "type": "string",
           "minLength": 1,

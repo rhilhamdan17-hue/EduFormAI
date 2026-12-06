@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Check,
+  Clock,
   Copy,
   Edit3,
   ExternalLink,
@@ -15,6 +16,7 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Trash2,
   UserCheck,
@@ -27,13 +29,20 @@ import { FIREBASE_PROJECT_ID } from "../lib/firebaseAuth";
 import {
   ADMIN_EMAIL,
   buildCustomShareLink,
+  computeExpiresAtDate,
   createSharedInvite,
   DEFAULT_SHARE_SETTINGS,
   deleteSharedInvite,
   extractDriveModeFromLink,
+  formatInviteExpiryDate,
+  formatInviteRemaining,
   getDefaultAppBaseUrl,
+  getInvitePackageLabel,
+  INVITE_PACKAGE_OPTIONS,
+  isInviteExpired,
   isValidEmailAddress,
   listSharedInvites,
+  normalizeDurationDays,
   normalizeEmail,
   sanitizeCustomBaseUrl,
   sanitizeInviteSlug,
@@ -84,10 +93,20 @@ function buildInvitationMessage(params: {
   recipientEmail: string;
   customLink: string;
   welcomeMessage: string;
+  durationDays?: number;
+  expiresAt?: string | null;
 }): string {
   const greeting = params.recipientName
     ? `Halo Bapak/Ibu ${params.recipientName},`
     : "Halo Rekan Guru,";
+  const packageLine =
+    params.durationDays && params.durationDays > 0
+      ? `Masa aktif akses: ${getInvitePackageLabel(params.durationDays)}${
+          params.expiresAt
+            ? ` (berlaku s/d ${formatInviteExpiryDate(params.expiresAt)})`
+            : ""
+        }`
+      : "";
   return [
     greeting,
     "",
@@ -96,6 +115,7 @@ function buildInvitationMessage(params: {
     "",
     `Tautan akses aplikasi: ${params.customLink}`,
     `Email Google terdaftar: ${params.recipientEmail}`,
+    ...(packageLine ? [packageLine] : []),
     "",
     "Silakan buka tautan di atas dan klik Login dengan Google menggunakan email tersebut.",
   ].join("\n");
@@ -139,7 +159,8 @@ export function ShareView({
   const [schoolOrNoteInput, setSchoolOrNoteInput] = useState("");
   const [customCodeInput, setCustomCodeInput] = useState("");
   const [inviteDriveMode, setInviteDriveMode] =
-    useState<ShareDriveMode>("terpilih");
+    useState<ShareDriveMode>("sendiri");
+  const [inviteDurationDays, setInviteDurationDays] = useState<number>(7);
   const [isSubmittingInvite, setIsSubmittingInvite] = useState(false);
 
   // Edit invite state
@@ -149,7 +170,9 @@ export function ShareView({
   const [editNote, setEditNote] = useState("");
   const [editCode, setEditCode] = useState("");
   const [editDriveMode, setEditDriveMode] =
-    useState<ShareDriveMode>("terpilih");
+    useState<ShareDriveMode>("sendiri");
+  const [editDurationDays, setEditDurationDays] = useState<number>(7);
+  const [editResetExpiry, setEditResetExpiry] = useState<boolean>(false);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   // Copy feedback & confirmations
@@ -345,6 +368,7 @@ export function ShareView({
           customCode: slug,
           customBaseUrl: effectiveBaseUrlPreview,
           driveMode: inviteDriveMode,
+          durationDays: inviteDurationDays,
         });
         createdItems.push(created);
       }
@@ -359,8 +383,8 @@ export function ShareView({
           "success",
           "Undangan Guru Ditambahkan",
           createdItems.length === 1
-            ? `Link kustom untuk ${createdItems[0].recipientEmail} siap dibagikan.`
-            : `${createdItems.length} email guru berhasil ditambahkan dan dibuatkan link undangan.`
+            ? `Link ${getInvitePackageLabel(inviteDurationDays)} untuk ${createdItems[0].recipientEmail} siap dibagikan.`
+            : `${createdItems.length} email guru (${getInvitePackageLabel(inviteDurationDays)}) berhasil ditambahkan.`
         );
       } else {
         onNotify(
@@ -385,6 +409,10 @@ export function ShareView({
     setEditNote(invite.schoolOrNote);
     setEditCode(invite.customCode);
     setEditDriveMode(extractDriveModeFromLink(invite.customLink));
+    setEditDurationDays(normalizeDurationDays(invite.durationDays));
+    setEditResetExpiry(
+      invite.status === "revoked" || isInviteExpired(invite)
+    );
   };
 
   const handleSaveEdit = async (invite: SharedInviteItem) => {
@@ -394,6 +422,9 @@ export function ShareView({
     }
     setIsSavingEdit(true);
     try {
+      const durationChanged =
+        normalizeDurationDays(invite.durationDays) !==
+        normalizeDurationDays(editDurationDays);
       const updated = await updateSharedInvite(invite.id, {
         recipientEmail: editEmail,
         recipientName: editName,
@@ -402,6 +433,9 @@ export function ShareView({
         customBaseUrl: effectiveBaseUrlPreview,
         driveMode: editDriveMode,
         status: invite.status,
+        durationDays: editDurationDays,
+        existingExpiresAt: invite.expiresAt,
+        resetExpiryFromNow: editResetExpiry || durationChanged,
       });
       setInvites((prev) =>
         prev.map((item) =>
@@ -427,8 +461,14 @@ export function ShareView({
   };
 
   const handleToggleStatus = async (invite: SharedInviteItem) => {
-    const nextStatus = invite.status === "active" ? "revoked" : "active";
+    const expired = isInviteExpired(invite);
+    const shouldActivate = invite.status === "revoked" || expired;
+    const nextStatus = shouldActivate ? "active" : "revoked";
     const existingMode = extractDriveModeFromLink(invite.customLink);
+    const nextDuration =
+      shouldActivate && expired && normalizeDurationDays(invite.durationDays) === 0
+        ? 7
+        : normalizeDurationDays(invite.durationDays);
     try {
       const updated = await updateSharedInvite(invite.id, {
         recipientEmail: invite.recipientEmail,
@@ -438,6 +478,9 @@ export function ShareView({
         customBaseUrl: effectiveBaseUrlPreview,
         driveMode: existingMode,
         status: nextStatus,
+        durationDays: nextDuration,
+        existingExpiresAt: invite.expiresAt,
+        resetExpiryFromNow: shouldActivate && expired,
       });
       setInvites((prev) =>
         prev.map((item) =>
@@ -454,7 +497,9 @@ export function ShareView({
       onNotify(
         "info",
         nextStatus === "active"
-          ? "Akses Undangan Diaktifkan"
+          ? expired
+            ? `Paket ${getInvitePackageLabel(nextDuration)} Diaktifkan Ulang`
+            : "Akses Undangan Diaktifkan"
           : "Akses Undangan Dinonaktifkan",
         invite.recipientEmail
       );
@@ -462,6 +507,50 @@ export function ShareView({
       const msg =
         err instanceof Error ? err.message : "Gagal mengubah status undangan.";
       onNotify("error", "Gagal Mengubah Status", msg);
+    }
+  };
+
+  const handleRenewPackage = async (
+    invite: SharedInviteItem,
+    days: number
+  ) => {
+    const existingMode = extractDriveModeFromLink(invite.customLink);
+    try {
+      const updated = await updateSharedInvite(invite.id, {
+        recipientEmail: invite.recipientEmail,
+        recipientName: invite.recipientName,
+        schoolOrNote: invite.schoolOrNote,
+        customCode: invite.customCode,
+        customBaseUrl: effectiveBaseUrlPreview,
+        driveMode: existingMode,
+        status: "active",
+        durationDays: days,
+        existingExpiresAt: invite.expiresAt,
+        resetExpiryFromNow: true,
+      });
+      setInvites((prev) =>
+        prev.map((item) =>
+          item.id === invite.id
+            ? {
+                ...item,
+                ...updated,
+                createdAt: item.createdAt,
+                acceptedAt: item.acceptedAt,
+              }
+            : item
+        )
+      );
+      onNotify(
+        "success",
+        `${getInvitePackageLabel(days)} Diterapkan`,
+        `${invite.recipientEmail} aktif hingga ${formatInviteExpiryDate(
+          updated.expiresAt
+        )}.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Gagal memperbarui paket akses.";
+      onNotify("error", "Gagal Memperbarui Paket", msg);
     }
   };
 
@@ -548,11 +637,6 @@ export function ShareView({
     const inviteDriveMode = invite
       ? extractDriveModeFromLink(invite.customLink)
       : "terpilih";
-    const selectedDisplayLink = buildCustomShareLink(
-      baseUrl,
-      activeSlug,
-      "terpilih"
-    );
     const personalDisplayLink = buildCustomShareLink(
       baseUrl,
       activeSlug,
@@ -606,7 +690,7 @@ export function ShareView({
           </div>
 
           <div className="mt-5 space-y-4">
-            {isActiveInvite && invite ? (
+            {isActiveInvite && invite && !isInviteExpired(invite) ? (
               <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-4">
                 <p className="text-sm font-semibold text-emerald-900">
                   Email Anda terdaftar dan aktif oleh Admin
@@ -630,6 +714,19 @@ export function ShareView({
                         : "Folder Terpilih (Admin)"}
                     </span>
                   </div>
+                  <div>
+                    <span className="text-emerald-700">Paket Akses: </span>
+                    <span className="font-semibold">
+                      {getInvitePackageLabel(invite.durationDays)} (
+                      {formatInviteRemaining(invite)})
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-emerald-700">Berlaku Hingga: </span>
+                    <span className="font-semibold">
+                      {formatInviteExpiryDate(invite.expiresAt)}
+                    </span>
+                  </div>
                   {invite.schoolOrNote && (
                     <div className="sm:col-span-2">
                       <span className="text-emerald-700">Catatan: </span>
@@ -646,6 +743,16 @@ export function ShareView({
                 <p className="mt-1 text-sm text-amber-800">
                   Silakan hubungi Admin ({ADMIN_EMAIL}) apabila Anda memerlukan
                   akses kembali.
+                </p>
+              </div>
+            ) : invite && isInviteExpired(invite) ? (
+              <div className="rounded-lg border border-red-200 bg-red-50/70 p-4">
+                <p className="text-sm font-semibold text-red-900">
+                  Masa aktif {getInvitePackageLabel(invite.durationDays)} Anda telah berakhir
+                </p>
+                <p className="mt-1 text-sm text-red-800">
+                  Berakhir pada {formatInviteExpiryDate(invite.expiresAt)}.
+                  Hubungi Admin ({ADMIN_EMAIL}) untuk memperpanjang paket akses Anda.
                 </p>
               </div>
             ) : (
@@ -665,65 +772,31 @@ export function ShareView({
 
             <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Link Aplikasi Anda
+                Link Aplikasi Anda (Drive Sendiri / Input Manual)
               </p>
 
-              <div>
-                <p className="mb-1 text-xs font-medium text-slate-700">
-                  1. Link Folder Terpilih (Shared Admin)
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800">
-                    {selectedDisplayLink}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleCopyText(
-                        selectedDisplayLink,
-                        "teacher-link-terpilih",
-                        "Link Folder Terpilih Disalin"
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-                  >
-                    {copiedId === "teacher-link-terpilih" ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-600" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    <span>Salin</span>
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <p className="mb-1 text-xs font-medium text-slate-700">
-                  2. Link Drive Sendiri / Input Link Manual
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800">
-                    {personalDisplayLink}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleCopyText(
-                        personalDisplayLink,
-                        "teacher-link-sendiri",
-                        "Link Drive Sendiri Disalin"
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-                  >
-                    {copiedId === "teacher-link-sendiri" ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-600" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    <span>Salin</span>
-                  </button>
-                </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="min-w-0 flex-1 truncate rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800">
+                  {personalDisplayLink}
+                </code>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopyText(
+                      personalDisplayLink,
+                      "teacher-link-sendiri",
+                      "Link Aplikasi Disalin"
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  {copiedId === "teacher-link-sendiri" ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>Salin Link</span>
+                </button>
               </div>
             </div>
           </div>
@@ -733,7 +806,10 @@ export function ShareView({
   }
 
   // 3. Signed in as Admin
-  const activeCount = invites.filter((i) => i.status === "active").length;
+  const activeCount = invites.filter(
+    (i) => i.status === "active" && !isInviteExpired(i)
+  ).length;
+  const previewExpiryDate = computeExpiresAtDate(inviteDurationDays);
 
   return (
     <div className="space-y-6">
@@ -854,6 +930,49 @@ export function ShareView({
                     className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                   />
                 </div>
+              </div>
+
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="block text-sm font-medium text-slate-800">
+                    Paket Masa Aktif Akses
+                  </span>
+                  <span className="text-xs text-slate-500">
+                    {previewExpiryDate
+                      ? `Berakhir: ${formatInviteExpiryDate(
+                          previewExpiryDate.toISOString()
+                        )}`
+                      : "Aktif tanpa batas waktu"}
+                  </span>
+                </div>
+                <div className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-5">
+                  {INVITE_PACKAGE_OPTIONS.map((pkg) => {
+                    const selected = inviteDurationDays === pkg.days;
+                    return (
+                      <button
+                        key={pkg.days}
+                        type="button"
+                        onClick={() => setInviteDurationDays(pkg.days)}
+                        className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors ${
+                          selected
+                            ? "border-blue-600 bg-blue-50 text-blue-800"
+                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <Clock
+                          className={`h-3.5 w-3.5 ${
+                            selected ? "text-blue-600" : "text-slate-400"
+                          }`}
+                        />
+                        <span>{pkg.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  Akses teman guru otomatis berhenti saat masa paket berakhir
+                  atau saat Anda klik <strong>Nonaktifkan</strong>.
+                </p>
               </div>
 
               <div>
@@ -1137,11 +1256,11 @@ export function ShareView({
                 <span className="text-xs leading-relaxed text-slate-700">
                   <span className="flex items-center gap-1.5 font-semibold text-slate-900">
                     <Lock className="h-3.5 w-3.5 text-slate-500" />
-                    <span>Batasi akses hanya untuk Admin &amp; email diundang</span>
+                    <span>Kunci Portal Login: Khusus Admin &amp; Undangan Aktif</span>
                   </span>
-                  Jika diaktifkan, pengguna yang login dengan Google tetapi
-                  emailnya belum didaftarkan Admin tidak dapat membuka ruang kerja
-                  aplikasi.
+                  Jika diaktifkan, pengguna yang login di Portal Login tetapi
+                  emailnya belum didaftarkan, dinonaktifkan, atau paketnya habis
+                  tidak dapat masuk ke aplikasi.
                 </span>
               </label>
 
@@ -1274,6 +1393,9 @@ export function ShareView({
             {filteredInvites.map((invite) => {
               const isEditing = editingInviteId === invite.id;
               const inviteDriveMode = extractDriveModeFromLink(invite.customLink);
+              const expired = isInviteExpired(invite);
+              const effectivelyActive =
+                invite.status === "active" && !expired;
               const selectedLink = buildCustomShareLink(
                 effectiveBaseUrlPreview,
                 invite.customCode,
@@ -1293,6 +1415,8 @@ export function ShareView({
                 recipientEmail: invite.recipientEmail,
                 customLink: liveLink,
                 welcomeMessage: settingsForm.welcomeMessage,
+                durationDays: invite.durationDays,
+                expiresAt: invite.expiresAt,
               });
               const mailtoHref = `mailto:${encodeURIComponent(
                 invite.recipientEmail
@@ -1307,7 +1431,7 @@ export function ShareView({
                 >
                   {isEditing ? (
                     <div className="space-y-3">
-                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
                         <div>
                           <label className="block text-xs font-medium text-slate-700">
                             Email Guru
@@ -1367,49 +1491,105 @@ export function ShareView({
                             }
                             className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
                           >
-                            <option value="terpilih">Folder Terpilih</option>
                             <option value="sendiri">
                               Drive Sendiri (Manual)
                             </option>
+                            <option value="terpilih">Folder Terpilih</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700">
+                            Paket Masa Aktif
+                          </label>
+                          <select
+                            value={editDurationDays}
+                            onChange={(e) => {
+                              setEditDurationDays(Number(e.target.value));
+                              setEditResetExpiry(true);
+                            }}
+                            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                          >
+                            {INVITE_PACKAGE_OPTIONS.map((pkg) => (
+                              <option key={pkg.days} value={pkg.days}>
+                                {pkg.label}
+                              </option>
+                            ))}
                           </select>
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setEditingInviteId(null)}
-                          className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                        >
-                          Batal
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleSaveEdit(invite)}
-                          disabled={isSavingEdit}
-                          className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
-                        >
-                          {isSavingEdit && (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          )}
-                          <span>Simpan Perubahan</span>
-                        </button>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={editResetExpiry}
+                            onChange={(e) =>
+                              setEditResetExpiry(e.target.checked)
+                            }
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+                          />
+                          <span>
+                            Hitung ulang masa aktif mulai sekarang
+                          </span>
+                        </label>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingInviteId(null)}
+                            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveEdit(invite)}
+                            disabled={isSavingEdit}
+                            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                          >
+                            {isSavingEdit && (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            )}
+                            <span>Simpan Perubahan</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ) : (
                     <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                      <div className="min-w-0 flex-1 space-y-1">
+                      <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-sm text-slate-900">
                             {invite.recipientEmail}
                           </span>
                           <span
                             className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                              invite.status === "active"
-                                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                                : "border-amber-200 bg-amber-50 text-amber-800"
+                              invite.status === "revoked"
+                                ? "border-amber-200 bg-amber-50 text-amber-800"
+                                : expired
+                                  ? "border-red-200 bg-red-50 text-red-800"
+                                  : "border-emerald-200 bg-emerald-50 text-emerald-800"
                             }`}
                           >
-                            {invite.status === "active" ? "Aktif" : "Dicabut"}
+                            {invite.status === "revoked"
+                              ? "Dinonaktifkan"
+                              : expired
+                                ? "Kedaluwarsa"
+                                : "Aktif"}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                              expired
+                                ? "border-red-200 bg-red-50/50 text-red-700"
+                                : "border-slate-200 bg-white text-slate-700"
+                            }`}
+                          >
+                            <Clock className="h-3 w-3" />
+                            <span>
+                              {getInvitePackageLabel(invite.durationDays)}
+                              {invite.durationDays > 0 &&
+                                ` · ${formatInviteRemaining(invite)}`}
+                            </span>
                           </span>
                           <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700">
                             {inviteDriveMode === "sendiri"
@@ -1435,12 +1615,40 @@ export function ShareView({
                           <span className="text-slate-400">
                             Dibuat {formatShortDate(invite.createdAt)}
                           </span>
+                          {invite.expiresAt && (
+                            <span
+                              className={
+                                expired ? "font-medium text-red-600" : "text-slate-500"
+                              }
+                            >
+                              · Berakhir {formatInviteExpiryDate(invite.expiresAt)}
+                            </span>
+                          )}
                         </div>
 
                         <div className="pt-1">
                           <code className="block truncate rounded border border-slate-200 bg-white px-2.5 py-1 text-xs text-blue-700">
                             {liveLink}
                           </code>
+                        </div>
+
+                        {/* Quick Package Extension Buttons */}
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Setel Paket:</span>
+                          </span>
+                          {[3, 7, 14, 30].map((days) => (
+                            <button
+                              key={days}
+                              type="button"
+                              onClick={() => void handleRenewPackage(invite, days)}
+                              className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800"
+                              title={`Aktifkan / perpanjang akses ${days} hari dari sekarang`}
+                            >
+                              +{days} Hari
+                            </button>
+                          ))}
                         </div>
                       </div>
 
@@ -1526,7 +1734,7 @@ export function ShareView({
                           type="button"
                           onClick={() => handleStartEdit(invite)}
                           className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                          title="Edit email atau kode link"
+                          title="Edit email, kode link, atau paket"
                           aria-label={`Edit undangan ${invite.recipientEmail}`}
                         >
                           <Edit3 className="h-3.5 w-3.5" />
@@ -1535,26 +1743,32 @@ export function ShareView({
                         <button
                           type="button"
                           onClick={() => void handleToggleStatus(invite)}
-                          className={`rounded-lg border p-1.5 transition-colors ${
-                            invite.status === "active"
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                            effectivelyActive
                               ? "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
                               : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
                           }`}
                           title={
-                            invite.status === "active"
-                              ? "Nonaktifkan akses sementara"
+                            effectivelyActive
+                              ? "Nonaktifkan akses sekarang"
                               : "Aktifkan kembali akses"
                           }
                           aria-label={
-                            invite.status === "active"
+                            effectivelyActive
                               ? `Nonaktifkan ${invite.recipientEmail}`
                               : `Aktifkan ${invite.recipientEmail}`
                           }
                         >
-                          {invite.status === "active" ? (
-                            <UserX className="h-3.5 w-3.5" />
+                          {effectivelyActive ? (
+                            <>
+                              <UserX className="h-3.5 w-3.5" />
+                              <span>Nonaktifkan</span>
+                            </>
                           ) : (
-                            <UserCheck className="h-3.5 w-3.5" />
+                            <>
+                              <UserCheck className="h-3.5 w-3.5" />
+                              <span>Aktifkan</span>
+                            </>
                           )}
                         </button>
 

@@ -84,6 +84,8 @@ service cloud.firestore {
           'customCode',
           'customLink',
           'status',
+          'durationDays',
+          'expiresAt',
           'invitedByUid',
           'invitedByEmail',
           'createdAt',
@@ -102,6 +104,8 @@ service cloud.firestore {
         data.customLink is string && data.customLink.size() >= 8 && data.customLink.size() <= 400 &&
         data.customLink.matches('^https?://.+') &&
         data.status in ['active', 'revoked'] &&
+        (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
+        (!('durationDays' in data) || (data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 3650 && (data.durationDays == 0 || data.expiresAt is timestamp))) &&
         data.invitedByUid is string && data.invitedByUid.size() >= 1 && data.invitedByUid.size() <= 128 &&
         data.invitedByEmail is string && data.invitedByEmail.size() >= 5 && data.invitedByEmail.size() <= 254 &&
         data.createdAt is timestamp &&
@@ -140,7 +144,8 @@ service cloud.firestore {
         isValidSharedInvite(incoming(), inviteId) &&
         incoming().invitedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        !('acceptedAt' in incoming());
+        !('acceptedAt' in incoming()) &&
+        (!('durationDays' in incoming()) || incoming().durationDays == 0 || (incoming().expiresAt is timestamp && incoming().expiresAt > request.time));
       allow update: if isVerifiedUser() && isValidId(inviteId) &&
         isValidSharedInvite(incoming(), inviteId) &&
         incoming().id == existing().id &&
@@ -148,9 +153,10 @@ service cloud.firestore {
         incoming().invitedByUid == existing().invitedByUid &&
         incoming().invitedByEmail == existing().invitedByEmail && (
           (isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['recipientEmail', 'recipientName', 'schoolOrNote', 'customCode', 'customLink', 'status', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['recipientEmail', 'recipientName', 'schoolOrNote', 'customCode', 'customLink', 'status', 'durationDays', 'expiresAt', 'updatedAt'])) ||
           (existing().recipientEmail == request.auth.token.email.lower() &&
             existing().status == 'active' &&
+            (!('expiresAt' in existing()) || existing().expiresAt == null || existing().expiresAt > request.time) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['acceptedAt', 'updatedAt']) &&
             incoming().acceptedAt == request.time)
         );

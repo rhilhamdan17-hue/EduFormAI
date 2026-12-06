@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   Check,
+  Clock,
   Copy,
   ExternalLink,
+  GraduationCap,
   Loader2,
   Lock,
   Mail,
@@ -57,8 +59,12 @@ import {
 import {
   ADMIN_EMAIL,
   DEFAULT_SHARE_SETTINGS,
+  formatInviteExpiryDate,
+  formatInviteRemaining,
+  getInvitePackageLabel,
   readUrlDriveMode,
   readUrlInviteCode,
+  subscribeUserInviteAccess,
   verifyUserInviteAccess,
 } from "./lib/shareService";
 import type {
@@ -137,6 +143,7 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   // Google OAuth 2.0 state (access token is kept strictly in memory in firebaseAuth.ts)
+  const [authResolved, setAuthResolved] = useState(false);
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
   const [hasAccessToken, setHasAccessToken] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
@@ -145,14 +152,14 @@ export default function App() {
   const [shareAccess, setShareAccess] = useState<UserShareAccessState>(() => ({
     checking: false,
     isAdmin: false,
-    hasAccess: true,
-    requireInvite: false,
+    hasAccess: false,
+    requireInvite: true,
     invite: null,
     settings: DEFAULT_SHARE_SETTINGS,
     matchedUrlCode: readUrlInviteCode(),
+    blockReason: null,
     error: null,
   }));
-  const [inviteBannerDismissed, setInviteBannerDismissed] = useState(false);
   const [unauthorizedDomainInfo, setUnauthorizedDomainInfo] = useState<{
     hostname: string;
     projectId: string;
@@ -228,17 +235,41 @@ export default function App() {
   const [tokenExpiredError, setTokenExpiredError] = useState(false);
   const [createdFormResult, setCreatedFormResult] =
     useState<CreateGoogleFormResponse | null>(null);
+  const [initialUrlDriveMode] = useState<ShareDriveMode>(() =>
+    readUrlDriveMode()
+  );
   const [preferredDriveVariant, setPreferredDriveVariant] =
-    useState<ShareDriveMode>(() => readUrlDriveMode());
+    useState<ShareDriveMode>(() =>
+      readUrlDriveMode() === "sendiri" || Boolean(readUrlInviteCode())
+        ? "sendiri"
+        : "terpilih"
+    );
   const [driveStates, setDriveStates] = useState<
     Record<ShareDriveMode, DriveVariantState>
   >(() => createInitialDriveStates());
   const [isLoadingFolders, setIsLoadingFolders] = useState(false);
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
 
+  const isShareLinkSession =
+    Boolean(shareAccess.matchedUrlCode) || initialUrlDriveMode === "sendiri";
+  const isSharedNonAdminUser =
+    Boolean(googleUser) && !shareAccess.checking && !shareAccess.isAdmin;
+  const showSelectedFolderMenu = !(isShareLinkSession || isSharedNonAdminUser);
+
   const activeDriveVariant: ShareDriveMode =
-    activePage === "google-form-personal" ? "sendiri" : "terpilih";
+    activePage === "google-form-personal" || !showSelectedFolderMenu
+      ? "sendiri"
+      : "terpilih";
   const activeDriveState = driveStates[activeDriveVariant];
+
+  useEffect(() => {
+    if (!showSelectedFolderMenu) {
+      setPreferredDriveVariant("sendiri");
+      if (activePage === "google-form") {
+        setActivePage("google-form-personal");
+      }
+    }
+  }, [showSelectedFolderMenu, activePage]);
 
   const notify = useCallback(
     (type: "success" | "error" | "info", title: string, message?: string) => {
@@ -257,10 +288,12 @@ export default function App() {
       (profile, tokenAvailable) => {
         setGoogleUser(profile);
         setHasAccessToken(tokenAvailable);
+        setAuthResolved(true);
       },
       () => {
         setGoogleUser(null);
         setHasAccessToken(false);
+        setAuthResolved(true);
       }
     );
     return unsubscribe;
@@ -272,11 +305,12 @@ export default function App() {
       setShareAccess({
         checking: false,
         isAdmin: false,
-        hasAccess: true,
-        requireInvite: false,
+        hasAccess: false,
+        requireInvite: true,
         invite: null,
         settings: DEFAULT_SHARE_SETTINGS,
         matchedUrlCode: urlCode,
+        blockReason: null,
         error: null,
       });
       return;
@@ -308,6 +342,110 @@ export default function App() {
   useEffect(() => {
     void refreshShareAccess();
   }, [refreshShareAccess]);
+
+  // Real-time listener so non-admin access stops immediately when Admin deactivates/modifies invite
+  useEffect(() => {
+    if (
+      !authResolved ||
+      !googleUser ||
+      !googleUser.emailVerified ||
+      !googleUser.email ||
+      shareAccess.checking ||
+      shareAccess.isAdmin
+    ) {
+      return;
+    }
+
+    const unsubscribe = subscribeUserInviteAccess({
+      email: googleUser.email,
+      isAdmin: false,
+      settings: shareAccess.settings,
+      matchedUrlCode: shareAccess.matchedUrlCode,
+      onUpdate: (next) => {
+        setShareAccess((prev) => {
+          if (prev.hasAccess && !next.hasAccess) {
+            if (next.blockReason === "revoked") {
+              notify(
+                "error",
+                "Akses Dinonaktifkan",
+                "Admin menonaktifkan akses undangan akun Anda."
+              );
+            } else if (next.blockReason === "expired") {
+              notify(
+                "error",
+                "Paket Akses Berakhir",
+                "Masa aktif paket akses Anda telah habis."
+              );
+            }
+          }
+          return {
+            ...prev,
+            checking: false,
+            hasAccess: next.hasAccess,
+            invite: next.invite,
+            blockReason: next.blockReason,
+          };
+        });
+      },
+    });
+
+    return unsubscribe;
+  }, [
+    authResolved,
+    googleUser,
+    shareAccess.checking,
+    shareAccess.isAdmin,
+    shareAccess.settings,
+    shareAccess.matchedUrlCode,
+    notify,
+  ]);
+
+  // Automatic expiration check if package time runs out during an active session
+  useEffect(() => {
+    if (
+      !googleUser ||
+      shareAccess.isAdmin ||
+      !shareAccess.hasAccess ||
+      !shareAccess.invite?.expiresAt
+    ) {
+      return;
+    }
+
+    const expiryMs = new Date(shareAccess.invite.expiresAt).getTime();
+    if (!Number.isFinite(expiryMs)) return;
+
+    const msLeft = expiryMs - Date.now();
+    if (msLeft <= 0) {
+      setShareAccess((prev) => ({
+        ...prev,
+        hasAccess: false,
+        blockReason: "expired",
+      }));
+      return;
+    }
+
+    const delay = Math.min(msLeft + 500, 2147483647);
+    const timer = setTimeout(() => {
+      setShareAccess((prev) => ({
+        ...prev,
+        hasAccess: false,
+        blockReason: "expired",
+      }));
+      notify(
+        "error",
+        "Masa Aktif Paket Berakhir",
+        "Waktu paket akses Anda telah habis. Hubungi Admin untuk perpanjangan."
+      );
+    }, delay);
+
+    return () => clearTimeout(timer);
+  }, [
+    googleUser,
+    shareAccess.isAdmin,
+    shareAccess.hasAccess,
+    shareAccess.invite?.expiresAt,
+    notify,
+  ]);
 
   // Hydrate persisted state from IndexedDB / localStorage on mount
   useEffect(() => {
@@ -1315,24 +1453,340 @@ export default function App() {
     );
   };
 
-  const navigateTo = useCallback((page: NavPage) => {
-    if (page === "google-form") {
-      setPreferredDriveVariant("terpilih");
-      setCreatedFormResult(null);
-    } else if (page === "google-form-personal") {
-      setPreferredDriveVariant("sendiri");
-      setCreatedFormResult(null);
-    }
-    setActivePage(page);
-  }, []);
+  const navigateTo = useCallback(
+    (page: NavPage) => {
+      const targetPage =
+        page === "google-form" && !showSelectedFolderMenu
+          ? "google-form-personal"
+          : page;
+      if (targetPage === "google-form") {
+        setPreferredDriveVariant("terpilih");
+        setCreatedFormResult(null);
+      } else if (targetPage === "google-form-personal") {
+        setPreferredDriveVariant("sendiri");
+        setCreatedFormResult(null);
+      }
+      setActivePage(targetPage);
+    },
+    [showSelectedFolderMenu]
+  );
 
-  if (!hydrated) {
+  const authDiagnosticAlerts = (
+    <>
+      {unauthorizedDomainInfo && (
+        <div className="mb-6 rounded-xl border border-red-200 bg-red-50/80 p-4 sm:p-5 text-sm text-red-950">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-bold text-red-900 sm:text-base">
+                  Domain Belum Diizinkan di Firebase Authentication
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setUnauthorizedDomainInfo(null)}
+                  className="rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-800 hover:bg-red-100"
+                >
+                  Tutup
+                </button>
+              </div>
+              <p className="text-xs leading-relaxed text-red-900 sm:text-sm">
+                Login Google diblokir karena domain aplikasi di bawah ini belum
+                terdaftar pada <strong>Authorized domains</strong> di Firebase
+                Console:
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="rounded-md border border-red-200 bg-white px-3 py-1.5 font-mono text-xs font-semibold text-red-900">
+                  {unauthorizedDomainInfo.hostname}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard
+                      .writeText(unauthorizedDomainInfo.hostname)
+                      .then(() => {
+                        setCopiedDomain(true);
+                        notify("success", "Domain Disalin");
+                        setTimeout(() => setCopiedDomain(false), 2000);
+                      });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-900 hover:bg-red-100"
+                >
+                  {copiedDomain ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>{copiedDomain ? "Tersalin" : "Salin Domain"}</span>
+                </button>
+                <a
+                  href={`https://console.firebase.google.com/project/${encodeURIComponent(
+                    unauthorizedDomainInfo.projectId
+                  )}/authentication/settings`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                >
+                  <span>Buka Pengaturan Firebase Auth</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </div>
+              <p className="text-xs text-red-800">
+                Langkah cepat: buka link di atas → pilih tab{" "}
+                <strong>Authorized domains</strong> → klik{" "}
+                <strong>Add domain</strong> → tempel domain di atas → Simpan,
+                lalu klik Login dengan Google lagi.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {oauthConsentBlockedInfo && (
+        <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50/80 p-4 sm:p-5 text-sm text-amber-950">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-bold text-amber-950 sm:text-base">
+                  Akun Google Lain Diblokir oleh Layar Persetujuan OAuth (Status
+                  Testing)
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setOauthConsentBlockedInfo(null)}
+                  className="rounded-md border border-amber-200 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
+                >
+                  Tutup
+                </button>
+              </div>
+              <p className="text-xs leading-relaxed text-amber-900 sm:text-sm">
+                Pesan{" "}
+                <em>&ldquo;belum menyelesaikan proses verifikasi Google&rdquo;</em>{" "}
+                muncul karena status <strong>OAuth consent screen</strong> di
+                Google Cloud masih <strong>Testing</strong>. Agar akun teman
+                guru lain bisa login melalui link undangan:
+              </p>
+              <ol className="list-decimal space-y-1 pl-4 text-xs text-amber-900">
+                <li>
+                  Buka{" "}
+                  <a
+                    href={`https://console.cloud.google.com/apis/credentials/consent?project=${encodeURIComponent(
+                      oauthConsentBlockedInfo.projectId
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 font-semibold underline hover:text-amber-950"
+                  >
+                    <span>Google Cloud OAuth Consent Screen</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </li>
+                <li>
+                  Klik tombol <strong>PUBLISH APP</strong> (ubah ke{" "}
+                  <em>In production</em>) agar semua email guru bisa login
+                  standar tanpa blokir Google.
+                </li>
+                <li>
+                  Jika ingin tetap memakai mode <em>Testing</em> (atau agar guru
+                  lain bisa langsung ekspor ke Drive/Forms sebelum verifikasi),
+                  tambahkan email teman guru pada bagian{" "}
+                  <strong>Test users</strong>.
+                </li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  if (!hydrated || !authResolved) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50">
         <div className="flex items-center gap-3 text-sm font-medium text-slate-600">
           <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
-          <span>Memuat ruang kerja AI Question Generator...</span>
+          <span>Memuat portal AI Question Generator...</span>
         </div>
+      </div>
+    );
+  }
+
+  // Portal Login Gate when user is not signed in yet
+  if (!googleUser) {
+    return (
+      <div className="flex min-h-screen flex-col justify-center bg-slate-50 p-4 sm:p-6">
+        <div className="mx-auto w-full max-w-lg">
+          {authDiagnosticAlerts}
+
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div className="bg-[#0B192C] px-6 py-6 text-white sm:px-8 sm:py-7">
+              <div className="flex items-center gap-3.5">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white">
+                  <GraduationCap className="h-6 w-6" />
+                </div>
+                <div>
+                  <h1 className="font-display text-lg font-bold tracking-tight sm:text-xl">
+                    AI Question Generator
+                  </h1>
+                  <p className="text-xs text-slate-300 sm:text-sm">
+                    Portal Login &amp; Pembuat Google Form Otomatis
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-5 p-6 sm:p-8">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900 sm:text-lg">
+                  Masuk ke Ruang Kerja Aplikasi
+                </h2>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+                  Silakan login dengan akun Google yang terdaftar untuk
+                  mengakses pembuatan soal AI, impor dokumen, bank soal, dan
+                  ekspor Google Form.
+                </p>
+              </div>
+
+              {shareAccess.matchedUrlCode && (
+                <div className="flex items-start gap-3 rounded-lg border border-blue-200 bg-blue-50/70 p-3.5 text-xs text-blue-950 sm:text-sm">
+                  <Mail className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" />
+                  <div>
+                    Anda membuka tautan undangan khusus{" "}
+                    <span className="font-mono font-semibold">
+                      ({shareAccess.matchedUrlCode})
+                    </span>
+                    . Masuk menggunakan email Google yang didaftarkan oleh Admin
+                    untuk memverifikasi paket akses Anda.
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-1">
+                <GoogleSignInButton
+                  user={null}
+                  hasAccessToken={false}
+                  isSigningIn={isSigningIn}
+                  onLogin={(force) => void handleLoginGoogle(force)}
+                  onLogout={() => void handleLogoutGoogle()}
+                />
+              </div>
+
+              <div className="border-t border-slate-100 pt-4 text-xs text-slate-500">
+                Akses aplikasi mengikuti status aktif dan masa paket (3, 7, 14,
+                atau 30 hari) yang ditentukan Admin.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) =>
+            setToasts((prev) => prev.filter((toast) => toast.id !== id))
+          }
+        />
+      </div>
+    );
+  }
+
+  // Checking share invite / package status after sign-in
+  if (shareAccess.checking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
+        <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-6 py-4 text-sm font-medium text-slate-700">
+          <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
+          <span>Memverifikasi akses portal &amp; masa aktif paket Anda...</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Access Denied / Stopped / Expired Portal Gate (hides Sidebar & workspace completely)
+  if (!shareAccess.hasAccess) {
+    const blockReason = shareAccess.blockReason;
+    const blockedInvite = shareAccess.invite;
+    const blockTitle =
+      blockReason === "revoked"
+        ? "Akses Aplikasi Dinonaktifkan"
+        : blockReason === "expired"
+          ? "Masa Aktif Paket Anda Berakhir"
+          : "Akun Belum Terdaftar di Portal";
+    const blockDescription =
+      blockReason === "revoked"
+        ? `Akses akun ${googleUser.email} saat ini dihentikan / dinonaktifkan oleh Admin.`
+        : blockReason === "expired"
+          ? `Masa aktif ${getInvitePackageLabel(
+              blockedInvite?.durationDays || 0
+            )} untuk akun ${googleUser.email} telah berakhir${
+              blockedInvite?.expiresAt
+                ? ` pada ${formatInviteExpiryDate(blockedInvite.expiresAt)}`
+                : ""
+            }.`
+          : `Portal aplikasi ini hanya dapat diakses oleh Admin dan akun email guru yang sudah didaftarkan. Email ${googleUser.email} belum terdaftar pada daftar undangan aktif.`;
+
+    return (
+      <div className="flex min-h-screen flex-col justify-center bg-slate-50 p-4 sm:p-6">
+        <div className="mx-auto w-full max-w-xl">
+          {authDiagnosticAlerts}
+
+          <div className="rounded-xl border border-amber-200 bg-white p-6 shadow-sm sm:p-8">
+            <div className="flex items-start gap-4">
+              <div
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${
+                  blockReason === "expired"
+                    ? "bg-red-50 text-red-600"
+                    : "bg-amber-50 text-amber-700"
+                }`}
+              >
+                {blockReason === "expired" ? (
+                  <Clock className="h-6 w-6" />
+                ) : (
+                  <Lock className="h-6 w-6" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  {blockTitle}
+                </h2>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                  {blockDescription}
+                </p>
+                <p className="mt-2 text-xs text-slate-500">
+                  Silakan hubungi Admin ({ADMIN_EMAIL}) untuk mengaktifkan atau
+                  memperpanjang paket akses Anda, atau keluar untuk masuk dengan
+                  akun Google lain.
+                </p>
+
+                <div className="mt-5 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => void refreshShareAccess()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Periksa Ulang Akses</span>
+                  </button>
+                  <GoogleSignInButton
+                    user={googleUser}
+                    hasAccessToken={hasAccessToken}
+                    isSigningIn={isSigningIn}
+                    compact
+                    onLogin={(force) => void handleLoginGoogle(force)}
+                    onLogout={() => void handleLogoutGoogle()}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) =>
+            setToasts((prev) => prev.filter((toast) => toast.id !== id))
+          }
+        />
       </div>
     );
   }
@@ -1345,6 +1799,7 @@ export default function App() {
         bankCount={appState.bankQuestions.length}
         draftCount={appState.workingQuestions.length}
         formHistoryCount={appState.formHistory.length}
+        showSelectedFolderMenu={showSelectedFolderMenu}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -1362,206 +1817,30 @@ export default function App() {
         />
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 lg:p-8">
-          {unauthorizedDomainInfo && (
-            <div className="mb-6 rounded-xl border border-red-200 bg-red-50/80 p-4 sm:p-5 text-sm text-red-950">
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
-                <div className="min-w-0 flex-1 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="font-display text-sm font-bold text-red-900 sm:text-base">
-                      Domain Belum Diizinkan di Firebase Authentication
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => setUnauthorizedDomainInfo(null)}
-                      className="rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-800 hover:bg-red-100"
-                    >
-                      Tutup
-                    </button>
-                  </div>
-                  <p className="text-xs leading-relaxed text-red-900 sm:text-sm">
-                    Login Google diblokir karena domain aplikasi di bawah ini
-                    belum terdaftar pada <strong>Authorized domains</strong> di
-                    Firebase Console:
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <code className="rounded-md border border-red-200 bg-white px-3 py-1.5 font-mono text-xs font-semibold text-red-900">
-                      {unauthorizedDomainInfo.hostname}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard
-                          .writeText(unauthorizedDomainInfo.hostname)
-                          .then(() => {
-                            setCopiedDomain(true);
-                            notify("success", "Domain Disalin");
-                            setTimeout(() => setCopiedDomain(false), 2000);
-                          });
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-900 hover:bg-red-100"
-                    >
-                      {copiedDomain ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                      <span>{copiedDomain ? "Tersalin" : "Salin Domain"}</span>
-                    </button>
-                    <a
-                      href={`https://console.firebase.google.com/project/${encodeURIComponent(
-                        unauthorizedDomainInfo.projectId
-                      )}/authentication/settings`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
-                    >
-                      <span>Buka Pengaturan Firebase Auth</span>
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                  </div>
-                  <p className="text-xs text-red-800">
-                    Langkah cepat: buka link di atas → pilih tab{" "}
-                    <strong>Authorized domains</strong> → klik{" "}
-                    <strong>Add domain</strong> → tempel domain di atas →
-                    Simpan, lalu klik Login dengan Google lagi.
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
+          {authDiagnosticAlerts}
 
-          {oauthConsentBlockedInfo && (
-            <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50/80 p-4 sm:p-5 text-sm text-amber-950">
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
-                <div className="min-w-0 flex-1 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="font-display text-sm font-bold text-amber-950 sm:text-base">
-                      Akun Google Lain Diblokir oleh Layar Persetujuan OAuth (Status Testing)
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => setOauthConsentBlockedInfo(null)}
-                      className="rounded-md border border-amber-200 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
-                    >
-                      Tutup
-                    </button>
-                  </div>
-                  <p className="text-xs leading-relaxed text-amber-900 sm:text-sm">
-                    Pesan <em>&ldquo;belum menyelesaikan proses verifikasi Google&rdquo;</em> muncul karena status <strong>OAuth consent screen</strong> di Google Cloud masih <strong>Testing</strong>. Agar akun teman guru lain bisa login melalui link undangan:
-                  </p>
-                  <ol className="list-decimal space-y-1 pl-4 text-xs text-amber-900">
-                    <li>
-                      Buka{" "}
-                      <a
-                        href={`https://console.cloud.google.com/apis/credentials/consent?project=${encodeURIComponent(
-                          oauthConsentBlockedInfo.projectId
-                        )}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-0.5 font-semibold underline hover:text-amber-950"
-                      >
-                        <span>Google Cloud OAuth Consent Screen</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    </li>
-                    <li>
-                      Klik tombol <strong>PUBLISH APP</strong> (ubah ke <em>In production</em>) agar semua email guru bisa login standar tanpa blokir Google.
-                    </li>
-                    <li>
-                      Jika ingin tetap memakai mode <em>Testing</em> (atau agar guru lain bisa langsung ekspor ke Drive/Forms sebelum verifikasi), tambahkan email teman guru pada bagian <strong>Test users</strong>.
-                    </li>
-                  </ol>
+          {!shareAccess.isAdmin &&
+            shareAccess.invite &&
+            shareAccess.invite.durationDays > 0 && (
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs text-blue-950">
+                <div className="flex items-center gap-2">
+                  <Clock className="h-4 w-4 shrink-0 text-blue-600" />
+                  <span>
+                    <strong>
+                      {getInvitePackageLabel(shareAccess.invite.durationDays)}
+                    </strong>{" "}
+                    · Berlaku hingga{" "}
+                    <strong>
+                      {formatInviteExpiryDate(shareAccess.invite.expiresAt)}
+                    </strong>
+                  </span>
                 </div>
-              </div>
-            </div>
-          )}
-
-          {shareAccess.matchedUrlCode &&
-            !googleUser &&
-            !inviteBannerDismissed &&
-            activePage !== "share" && (
-              <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3.5 text-sm text-blue-950">
-                <div className="flex min-w-0 items-center gap-3">
-                  <Mail className="h-5 w-5 shrink-0 text-blue-600" />
-                  <p className="text-xs sm:text-sm">
-                    Anda membuka tautan undangan khusus (
-                    <span className="font-mono font-semibold">
-                      {shareAccess.matchedUrlCode}
-                    </span>
-                    ). Login dengan email Google yang didaftarkan Admin untuk
-                    memverifikasi akses Anda.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void handleLoginGoogle(false)}
-                    disabled={isSigningIn}
-                    className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
-                  >
-                    {isSigningIn ? "Menghubungkan..." : "Login dengan Google"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInviteBannerDismissed(true)}
-                    className="rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-xs font-medium text-blue-900 hover:bg-blue-100"
-                  >
-                    Tutup
-                  </button>
-                </div>
+                <span className="font-semibold text-blue-800">
+                  {formatInviteRemaining(shareAccess.invite)}
+                </span>
               </div>
             )}
 
-          {googleUser &&
-          shareAccess.requireInvite &&
-          !shareAccess.hasAccess &&
-          !shareAccess.checking ? (
-            <div className="mx-auto max-w-xl rounded-xl border border-amber-200 bg-white p-6 sm:p-8">
-              <div className="flex items-start gap-3.5">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
-                  <Lock className="h-6 w-6" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2 className="font-display text-lg font-bold text-slate-900">
-                    Akses Khusus Email Guru Terdaftar
-                  </h2>
-                  <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                    Admin saat ini membatasi akses aplikasi hanya untuk email
-                    guru yang sudah diundang. Email{" "}
-                    <span className="font-semibold text-slate-900">
-                      {googleUser.email}
-                    </span>{" "}
-                    belum terdaftar atau aksesnya sedang dinonaktifkan.
-                  </p>
-                  <p className="mt-2 text-xs text-slate-500">
-                    Silakan hubungi Admin ({ADMIN_EMAIL}) untuk mendaftarkan
-                    email Anda, atau masuk dengan akun Google lain.
-                  </p>
-                  <div className="mt-5 flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => void refreshShareAccess()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      <span>Periksa Ulang Akses</span>
-                    </button>
-                    <GoogleSignInButton
-                      user={googleUser}
-                      hasAccessToken={hasAccessToken}
-                      isSigningIn={isSigningIn}
-                      compact
-                      onLogin={(force) => void handleLoginGoogle(force)}
-                      onLogout={() => void handleLogoutGoogle()}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <>
           {activePage === "dashboard" && (
             <DashboardView
               stats={appState.stats}
@@ -1657,7 +1936,7 @@ export default function App() {
                   );
                 }
                 navigateTo(
-                  preferredDriveVariant === "sendiri"
+                  !showSelectedFolderMenu || preferredDriveVariant === "sendiri"
                     ? "google-form-personal"
                     : "google-form"
                 );
@@ -1693,9 +1972,10 @@ export default function App() {
             <GoogleFormView
               driveVariant={activeDriveVariant}
               driveBrowseMode={activeDriveState.browseMode}
+              showSelectedFolderMenu={showSelectedFolderMenu}
               onSwitchDriveVariant={(variant) =>
                 navigateTo(
-                  variant === "sendiri"
+                  variant === "sendiri" || !showSelectedFolderMenu
                     ? "google-form-personal"
                     : "google-form"
                 )
@@ -1788,7 +2068,7 @@ export default function App() {
               onCreateNewForm={() => {
                 setCreatedFormResult(null);
                 navigateTo(
-                  preferredDriveVariant === "sendiri"
+                  !showSelectedFolderMenu || preferredDriveVariant === "sendiri"
                     ? "google-form-personal"
                     : "google-form"
                 );
@@ -1820,8 +2100,6 @@ export default function App() {
               onResetAllData={handleResetAllData}
               onNotify={notify}
             />
-          )}
-            </>
           )}
         </main>
       </div>
