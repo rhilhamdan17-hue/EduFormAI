@@ -42,18 +42,26 @@ async function testConnection() {
 void testConnection();
 
 function createGoogleProvider(
-  forceConsent = false,
+  requestWorkspaceScopes = false,
   compatibleDriveOnly = false
 ): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
-  const scopes = compatibleDriveOnly ? COMPATIBLE_DRIVE_SCOPES : WORKSPACE_SCOPES;
-  for (const scope of scopes) {
-    provider.addScope(scope);
+  if (requestWorkspaceScopes) {
+    const scopes = compatibleDriveOnly
+      ? COMPATIBLE_DRIVE_SCOPES
+      : WORKSPACE_SCOPES;
+    for (const scope of scopes) {
+      provider.addScope(scope);
+    }
+    provider.setCustomParameters({
+      prompt: "select_account consent",
+      include_granted_scopes: "true",
+    });
+  } else {
+    provider.setCustomParameters({
+      prompt: "select_account",
+    });
   }
-  provider.setCustomParameters({
-    prompt: forceConsent ? "select_account consent" : "select_account consent",
-    include_granted_scopes: "true",
-  });
   return provider;
 }
 
@@ -107,22 +115,32 @@ export class GoogleAuthError extends Error {
 }
 
 export async function signInWithGoogle(
-  forceConsent = false,
+  requestWorkspaceScopes = false,
   compatibleDriveOnly = false
-): Promise<{ profile: GoogleUserProfile; accessToken: string }> {
+): Promise<{ profile: GoogleUserProfile; accessToken: string | null }> {
   isSigningIn = true;
   try {
-    const provider = createGoogleProvider(forceConsent, compatibleDriveOnly);
+    const provider = createGoogleProvider(
+      requestWorkspaceScopes,
+      compatibleDriveOnly
+    );
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
-    const accessToken = credential?.accessToken;
-    if (!accessToken) {
+    const accessToken = requestWorkspaceScopes
+      ? credential?.accessToken || null
+      : null;
+
+    if (requestWorkspaceScopes && !accessToken) {
       throw new GoogleAuthError(
         "Token akses Google Forms & Drive tidak diterima dari proses login. Silakan coba login ulang dan setujui semua izin.",
         "auth/missing-access-token"
       );
     }
-    cachedAccessToken = accessToken;
+
+    if (accessToken) {
+      cachedAccessToken = accessToken;
+    }
+
     return {
       profile: mapUserProfile(result.user),
       accessToken,
@@ -135,6 +153,8 @@ export async function signInWithGoogle(
       typeof err === "object" && err !== null && "code" in err
         ? String((err as { code?: unknown }).code || "")
         : "";
+    const rawMessage = err instanceof Error ? err.message : String(err || "");
+    const lowerMessage = rawMessage.toLowerCase();
     const hostname =
       typeof window !== "undefined" ? window.location.hostname : "";
 
@@ -142,6 +162,19 @@ export async function signInWithGoogle(
       throw new GoogleAuthError(
         `Domain "${hostname}" belum didaftarkan di Firebase Authentication (Authorized domains). Tambahkan domain tersebut di Firebase Console lalu coba login lagi.`,
         "auth/unauthorized-domain",
+        hostname,
+        FIREBASE_PROJECT_ID
+      );
+    }
+    if (
+      lowerMessage.includes("access_denied") ||
+      lowerMessage.includes("verifikasi") ||
+      lowerMessage.includes("verification") ||
+      code === "auth/operation-not-allowed"
+    ) {
+      throw new GoogleAuthError(
+        "Login akun Google lain diblokir karena OAuth consent screen di Google Cloud masih berstatus Testing / belum dipublikasikan. Admin perlu klik Publish App atau menambahkan email guru ke Test Users di Google Cloud Console.",
+        "auth/oauth-consent-blocked",
         hostname,
         FIREBASE_PROJECT_ID
       );

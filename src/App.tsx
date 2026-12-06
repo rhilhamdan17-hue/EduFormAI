@@ -111,6 +111,9 @@ export default function App() {
     hostname: string;
     projectId: string;
   } | null>(null);
+  const [oauthConsentBlockedInfo, setOauthConsentBlockedInfo] = useState<{
+    projectId: string;
+  } | null>(null);
   const [copiedDomain, setCopiedDomain] = useState(false);
 
   // Generate Soal workspace state
@@ -510,7 +513,7 @@ export default function App() {
 
   // Google Login & Logout handlers
   const handleLoginGoogle = async (
-    forceConsent = false,
+    requestWorkspaceScopes = false,
     compatibleDriveOnly = false
   ) => {
     setIsSigningIn(true);
@@ -518,6 +521,7 @@ export default function App() {
     setTokenExpiredError(false);
     setDriveFolderError(null);
     setUnauthorizedDomainInfo(null);
+    setOauthConsentBlockedInfo(null);
     const initialBreadcrumbs: DriveBreadcrumb[] = [
       { id: DEFAULT_DRIVE_FOLDER_ID, name: DEFAULT_DRIVE_FOLDER_NAME },
     ];
@@ -525,11 +529,11 @@ export default function App() {
     setDriveSearchQuery("");
     try {
       const { profile, accessToken } = await signInWithGoogle(
-        forceConsent,
+        requestWorkspaceScopes,
         compatibleDriveOnly
       );
       setGoogleUser(profile);
-      setHasAccessToken(true);
+      setHasAccessToken(Boolean(accessToken));
       setGoogleFormConfig((prev) => ({
         ...prev,
         targetFolderId: prev.targetFolderId || DEFAULT_DRIVE_FOLDER_ID,
@@ -545,52 +549,55 @@ export default function App() {
         "Login Google Berhasil",
         `Masuk sebagai ${profile.email || profile.displayName}.`
       );
-      // Preload target Google Drive folder metadata + subfolders immediately after login
-      setIsLoadingFolders(true);
-      Promise.all([
-        fetchDriveFolderInfoViaApi(accessToken, DEFAULT_DRIVE_FOLDER_ID).catch(
-          () => null
-        ),
-        fetchDriveFoldersViaApi(accessToken, {
-          parentId: DEFAULT_DRIVE_FOLDER_ID,
-          mode: "my-drive",
-        }),
-      ])
-        .then(([folderInfo, folders]) => {
-          setDriveFolders(folders);
-          setDriveFolderError(null);
-          if (folderInfo?.name) {
-            setDriveBreadcrumbs([{ id: folderInfo.id, name: folderInfo.name }]);
-            setGoogleFormConfig((prev) =>
-              prev.targetFolderId === DEFAULT_DRIVE_FOLDER_ID
-                ? { ...prev, targetFolderName: folderInfo.name }
-                : prev
-            );
-          }
-        })
-        .catch((err) => {
-          const isApiErr = err instanceof GoogleFormApiError;
-          const needsReauth =
-            isApiErr &&
-            err.code !== "DRIVE_API_DISABLED" &&
-            err.code !== "FOLDER_PERMISSION_DENIED" &&
-            (err.status === 401 ||
-              err.status === 403 ||
-              err.code === "TOKEN_EXPIRED" ||
-              err.code === "INSUFFICIENT_SCOPE" ||
-              err.code === "PERMISSION_DENIED");
-          const msg =
-            err instanceof Error
-              ? err.message
-              : "Gagal memuat daftar folder Google Drive.";
-          setDriveFolderError({
-            message: msg,
-            needsReauth,
-            code: isApiErr ? err.code : undefined,
-            source: "list",
-          });
-        })
-        .finally(() => setIsLoadingFolders(false));
+
+      // Only preload Google Drive folders when Workspace access token was explicitly requested
+      if (accessToken) {
+        setIsLoadingFolders(true);
+        Promise.all([
+          fetchDriveFolderInfoViaApi(accessToken, DEFAULT_DRIVE_FOLDER_ID).catch(
+            () => null
+          ),
+          fetchDriveFoldersViaApi(accessToken, {
+            parentId: DEFAULT_DRIVE_FOLDER_ID,
+            mode: "my-drive",
+          }),
+        ])
+          .then(([folderInfo, folders]) => {
+            setDriveFolders(folders);
+            setDriveFolderError(null);
+            if (folderInfo?.name) {
+              setDriveBreadcrumbs([{ id: folderInfo.id, name: folderInfo.name }]);
+              setGoogleFormConfig((prev) =>
+                prev.targetFolderId === DEFAULT_DRIVE_FOLDER_ID
+                  ? { ...prev, targetFolderName: folderInfo.name }
+                  : prev
+              );
+            }
+          })
+          .catch((err) => {
+            const isApiErr = err instanceof GoogleFormApiError;
+            const needsReauth =
+              isApiErr &&
+              err.code !== "DRIVE_API_DISABLED" &&
+              err.code !== "FOLDER_PERMISSION_DENIED" &&
+              (err.status === 401 ||
+                err.status === 403 ||
+                err.code === "TOKEN_EXPIRED" ||
+                err.code === "INSUFFICIENT_SCOPE" ||
+                err.code === "PERMISSION_DENIED");
+            const msg =
+              err instanceof Error
+                ? err.message
+                : "Gagal memuat daftar folder Google Drive.";
+            setDriveFolderError({
+              message: msg,
+              needsReauth,
+              code: isApiErr ? err.code : undefined,
+              source: "list",
+            });
+          })
+          .finally(() => setIsLoadingFolders(false));
+      }
     } catch (err) {
       if (
         err instanceof GoogleAuthError &&
@@ -600,6 +607,14 @@ export default function App() {
       ) {
         setUnauthorizedDomainInfo({
           hostname: err.hostname,
+          projectId: err.projectId,
+        });
+      } else if (
+        err instanceof GoogleAuthError &&
+        err.code === "auth/oauth-consent-blocked" &&
+        err.projectId
+      ) {
+        setOauthConsentBlockedInfo({
           projectId: err.projectId,
         });
       }
@@ -1159,6 +1174,53 @@ export default function App() {
                     <strong>Add domain</strong> → tempel domain di atas →
                     Simpan, lalu klik Login dengan Google lagi.
                   </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {oauthConsentBlockedInfo && (
+            <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50/80 p-4 sm:p-5 text-sm text-amber-950">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-display text-sm font-bold text-amber-950 sm:text-base">
+                      Akun Google Lain Diblokir oleh Layar Persetujuan OAuth (Status Testing)
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setOauthConsentBlockedInfo(null)}
+                      className="rounded-md border border-amber-200 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
+                    >
+                      Tutup
+                    </button>
+                  </div>
+                  <p className="text-xs leading-relaxed text-amber-900 sm:text-sm">
+                    Pesan <em>&ldquo;belum menyelesaikan proses verifikasi Google&rdquo;</em> muncul karena status <strong>OAuth consent screen</strong> di Google Cloud masih <strong>Testing</strong>. Agar akun teman guru lain bisa login melalui link undangan:
+                  </p>
+                  <ol className="list-decimal space-y-1 pl-4 text-xs text-amber-900">
+                    <li>
+                      Buka{" "}
+                      <a
+                        href={`https://console.cloud.google.com/apis/credentials/consent?project=${encodeURIComponent(
+                          oauthConsentBlockedInfo.projectId
+                        )}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-0.5 font-semibold underline hover:text-amber-950"
+                      >
+                        <span>Google Cloud OAuth Consent Screen</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </li>
+                    <li>
+                      Klik tombol <strong>PUBLISH APP</strong> (ubah ke <em>In production</em>) agar semua email guru bisa login standar tanpa blokir Google.
+                    </li>
+                    <li>
+                      Jika ingin tetap memakai mode <em>Testing</em> (atau agar guru lain bisa langsung ekspor ke Drive/Forms sebelum verifikasi), tambahkan email teman guru pada bagian <strong>Test users</strong>.
+                    </li>
+                  </ol>
                 </div>
               </div>
             </div>

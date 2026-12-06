@@ -143,8 +143,13 @@ export function getDefaultAppBaseUrl(): string {
 export function sanitizeCustomBaseUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
+  const candidate = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : trimmed.includes(".") && !/\s/.test(trimmed)
+      ? `https://${trimmed}`
+      : trimmed;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(candidate);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       throw new Error("URL kustom harus diawali http:// atau https://");
     }

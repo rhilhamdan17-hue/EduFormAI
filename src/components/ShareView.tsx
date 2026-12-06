@@ -3,7 +3,9 @@ import {
   Check,
   Copy,
   Edit3,
+  ExternalLink,
   Globe,
+  Info,
   Link2,
   Loader2,
   Lock,
@@ -19,6 +21,7 @@ import {
 } from "lucide-react";
 import { ConfirmModal } from "./ConfirmModal";
 import { GoogleSignInButton } from "./GoogleSignInButton";
+import { FIREBASE_PROJECT_ID } from "../lib/firebaseAuth";
 import {
   ADMIN_EMAIL,
   buildCustomShareLink,
@@ -857,7 +860,7 @@ export function ShareView({
                 </label>
                 <input
                   id="custom-base-url"
-                  type="url"
+                  type="text"
                   maxLength={300}
                   value={settingsForm.customBaseUrl}
                   onChange={(e) =>
@@ -870,8 +873,9 @@ export function ShareView({
                   className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 />
                 <p className="mt-1 text-xs text-slate-500">
-                  Kosongkan untuk mengikuti URL aplikasi saat ini, atau isi URL
-                  Vercel/domain sekolah Anda.
+                  Kosongkan untuk mengikuti URL aplikasi saat ini, atau isi
+                  domain Vercel Anda (mis.{" "}
+                  <span className="font-mono">aplikasi-soal.vercel.app</span>).
                 </p>
               </div>
 
@@ -989,6 +993,50 @@ export function ShareView({
               </button>
             </div>
           </form>
+
+          <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 sm:p-5 text-xs text-slate-700 space-y-2.5">
+            <div className="flex items-center gap-2 font-semibold text-blue-950">
+              <Info className="h-4 w-4 shrink-0 text-blue-600" />
+              <span>Agar Link Vercel &amp; Akun Guru Lain Bisa Login Tanpa Blokir</span>
+            </div>
+            <ol className="list-decimal space-y-1.5 pl-4 leading-relaxed">
+              <li>
+                <strong>Domain Vercel:</strong> Masukkan domain Vercel Anda di
+                kolom <em>Domain / URL Dasar Aplikasi</em> di atas, lalu
+                daftarkan domain tersebut di{" "}
+                <a
+                  href={`https://console.firebase.google.com/project/${encodeURIComponent(
+                    FIREBASE_PROJECT_ID
+                  )}/authentication/settings`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-0.5 font-semibold text-blue-700 underline hover:text-blue-900"
+                >
+                  <span>Firebase Authorized domains</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+                .
+              </li>
+              <li>
+                <strong>Cegah Error &ldquo;Belum Verifikasi Google&rdquo;:</strong>{" "}
+                Buka{" "}
+                <a
+                  href={`https://console.cloud.google.com/apis/credentials/consent?project=${encodeURIComponent(
+                    FIREBASE_PROJECT_ID
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-0.5 font-semibold text-blue-700 underline hover:text-blue-900"
+                >
+                  <span>Google Cloud OAuth Consent Screen</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+                , lalu klik <strong>PUBLISH APP</strong> (ubah status ke{" "}
+                <em>In production</em>) agar semua akun Google guru lain dapat
+                login via tautan undangan.
+              </li>
+            </ol>
+          </div>
         </section>
       </div>
 

@@ -553,7 +553,7 @@ export function GoogleFormView({
             user={googleUser}
             hasAccessToken={hasAccessToken}
             isSigningIn={isSigningIn}
-            onLogin={(force) => void onLoginGoogle(force)}
+            onLogin={() => void onLoginGoogle(true)}
             onLogout={() => void onLogoutGoogle()}
           />
         </div>
@@ -596,7 +596,7 @@ export function GoogleFormView({
             </span>
             <button
               type="button"
-              onClick={() => void onLoginGoogle(Boolean(googleUser))}
+              onClick={() => void onLoginGoogle(true)}
               disabled={isSigningIn}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-60 whitespace-nowrap"
             >
